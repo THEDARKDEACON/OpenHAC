@@ -213,7 +213,7 @@ def test_schematic_geometry_is_stable_across_part_insertion_order(tmp_path, monk
 
     from openhac.circuit import get_default_circuit
 
-    c = get_default_circuit()
+    get_default_circuit()
     out1 = tmp_path / "o1.kicad_sch"
     out2 = tmp_path / "o2.kicad_sch"
     monkeypatch.setenv("OPENHAC_DETERMINISTIC_UUIDS", "1")

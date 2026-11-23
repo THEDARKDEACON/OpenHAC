@@ -1,7 +1,6 @@
 """Unit tests for DesignContext and thread-safe scoped circuit compilation (Option A)."""
 
 import threading
-import pytest
 
 from openhac import DesignContext, get_active_circuit, get_active_design_context
 from openhac.circuit import get_default_circuit
@@ -80,7 +79,7 @@ def test_design_context_reset():
 
 def test_circuit_proxy_compatibility():
     assert isinstance(default_circuit, Circuit)
-    with DesignContext("proxy_test") as ctx:
+    with DesignContext("proxy_test"):
         c = make_test_component("R_PROXY")
         # Test iterator delegation
         parts_list = list(default_circuit)
@@ -100,7 +99,7 @@ def test_multithreaded_context_isolation():
                 for i in range(part_count):
                     make_test_component(f"R_{worker_id}_{i}")
                 thread_results[worker_id] = len(ctx.circuit.parts)
-        except Exception as e:
+        except Exception:
             import traceback
             errors.append((worker_id, traceback.format_exc()))
 

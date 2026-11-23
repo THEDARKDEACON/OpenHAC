@@ -3,7 +3,6 @@ import pytest
 from openhac.rf.geometry import Microstrip, Substrate
 from openhac.core.net import Net
 from openhac.core.layout_zones import LayoutZone, StarGround
-from openhac.core.base import Component
 from openhac.core.module import Module
 import openhac.core.circuit
 

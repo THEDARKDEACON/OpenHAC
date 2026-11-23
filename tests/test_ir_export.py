@@ -3,7 +3,6 @@
 import json
 import os
 import tempfile
-import pytest
 
 from openhac.core.board import Board
 from openhac.core.base import Module

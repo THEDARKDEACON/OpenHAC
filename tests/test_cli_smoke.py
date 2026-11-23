@@ -7,11 +7,9 @@ import sys
 from unittest.mock import patch
 
 import pytest
-from skidl import Net, Part
 
 import openhac.core  # noqa: F401
-from openhac.core import Board
-from openhac.core.base import Component, Module
+from openhac.core.base import Component
 
 
 @pytest.fixture()

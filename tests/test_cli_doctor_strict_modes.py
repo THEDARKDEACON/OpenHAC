@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 
 def _ns(**kwargs):
     # Keep it simple; argparse.Namespace would also work.
@@ -39,7 +41,7 @@ def test_doctor_strict_headless_only_requires_kicad_cli(monkeypatch, capsys):
     )
     try:
         cli.cmd_doctor(args)
-        assert False, "expected SystemExit"
+        pytest.fail("expected SystemExit")
     except SystemExit as e:
         assert int(e.code) == 2
     out = capsys.readouterr().out
@@ -84,7 +86,7 @@ def test_doctor_strict_layout_only_requires_pcbnew(monkeypatch, capsys):
     )
     try:
         cli.cmd_doctor(args)
-        assert False, "expected SystemExit"
+        pytest.fail("expected SystemExit")
     except SystemExit as e:
         assert int(e.code) == 2
     out = capsys.readouterr().out
@@ -123,7 +125,7 @@ def test_doctor_strict_config_only_requires_config(monkeypatch, capsys):
     )
     try:
         cli.cmd_doctor(args)
-        assert False, "expected SystemExit"
+        pytest.fail("expected SystemExit")
     except SystemExit as e:
         assert int(e.code) == 2
     out = capsys.readouterr().out
@@ -149,7 +151,7 @@ def test_doctor_strict_routing_requires_java_and_jar(monkeypatch, capsys):
     )
     try:
         cli.cmd_doctor(args)
-        assert False, "expected SystemExit"
+        pytest.fail("expected SystemExit")
     except SystemExit as e:
         assert int(e.code) == 2
     out = capsys.readouterr().out

@@ -20,9 +20,9 @@ from openhac.core import Board
 from openhac.core.base import Module
 
 vcc, gnd = Net("3V3"), Net("GND")
-p1 = Component("PWR_FLAG")
+p1 = Component("PWR_FLAG", pins={"1": ("pwr", "power_out")})
 p1["1"] += vcc
-p2 = Component("PWR_FLAG")
+p2 = Component("PWR_FLAG", pins={"1": ("pwr", "power_out")})
 p2["1"] += gnd
 
 

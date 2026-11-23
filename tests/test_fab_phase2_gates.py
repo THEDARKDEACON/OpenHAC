@@ -26,8 +26,8 @@ def test_fab001_refuses_corrupt_pinout_json(monkeypatch):
 
 def test_fab001_handoff_allows_invented_pins(monkeypatch):
     monkeypatch.setenv("OPENHAC_COMPILE_GOAL", "handoff")
-    pins = get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "WEIRD-PKG"})
-    assert len(pins) >= 2
+    pins = get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "SOIC-8"})
+    assert len(pins) == 8
     assert any(str(p.name).startswith("Pin_") for p in pins)
 
 
@@ -88,7 +88,8 @@ def test_fab001_board_api_refuses_invented_pins_without_env(monkeypatch):
 
 def test_fab001_implicit_getitem_stamps_invented_and_phase_fails(monkeypatch):
     monkeypatch.delenv("OPENHAC_COMPILE_GOAL", raising=False)
-    monkeypatch.delenv("OPENHAC_ALLOW_IMPLICIT_PINS", raising=False)
+    # Implicit pin invention is opt-in in every mode; this test exercises that opt-in path.
+    monkeypatch.setenv("OPENHAC_ALLOW_IMPLICIT_PINS", "1")
     from openhac.compiler.compile_pipeline import CompileState, phase_pinout_coverage
     from openhac.core import base as core_base
     from openhac.core.base import Component, invented_pin_part_count

@@ -157,6 +157,115 @@ def test_sps002_unconnected_pin_fails_signoff(tmp_path, monkeypatch):
         generate_spice(str(tmp_path / "x.cir"), analysis_lines=[".op"], signoff=True, allow_behavioral=True)
 
 
+def test_sps052_nc_pin_handoff_emits_unique_node(tmp_path, monkeypatch):
+    """SPS-052: handoff NC terminals use NC_<ref>_<idx> + 1G to 0, not bare node 0."""
+
+    class _Net:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _Pin:
+        def __init__(self, num, name, net):
+            self.num = num
+            self.number = num
+            self.name = name
+            self.net = net
+
+    class _Part:
+        def __init__(self):
+            self.ref = "U1"
+            self.refdes = "U1"
+            self.value = "X"
+            self.name = "IC"
+            self.fields = {
+                "Spice_Subckt": "FOO",
+                "Spice_Kind": "physics",
+                "Spice_Include": str(tmp_path / "foo.lib"),
+                "Spice_Pin_Map": json.dumps(
+                    [
+                        {"num": "1", "name": "A", "subckt_index": 1},
+                        {"num": "2", "name": "B", "subckt_index": 2},
+                    ]
+                ),
+            }
+            self.pins = [_Pin("1", "A", _Net("NA"))]  # B missing
+
+    (tmp_path / "foo.lib").write_text(".subckt FOO A B\n.ends\n", encoding="utf-8")
+
+    class _Circuit:
+        parts = [_Part()]
+
+    monkeypatch.setattr("openhac.compiler.spice_gen.get_default_circuit", lambda: _Circuit())
+    out = tmp_path / "nc.cir"
+    generate_spice(str(out), analysis_lines=[".op"], signoff=False, allow_behavioral=True)
+    text = out.read_text(encoding="utf-8")
+    assert "NC_U1_2" in text
+    assert re.search(r"^RNC_U1_2\s+NC_U1_2\s+0\s+1G\s*$", text, re.M)
+    inst = [ln for ln in text.splitlines() if "FOO" in ln and not ln.startswith("*")]
+    assert inst and "NC_U1_2" in inst[0]
+    assert not re.search(r"^XU1\s+\S+\s+0\s+FOO", text, re.M)
+
+
+def test_sps051_subckt_without_pin_map_fails_signoff(tmp_path, monkeypatch):
+    class _Net:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _Pin:
+        def __init__(self, num, net):
+            self.num = num
+            self.net = net
+
+    class _Part:
+        def __init__(self):
+            self.ref = "U1"
+            self.refdes = "U1"
+            self.value = "X"
+            self.name = "IC"
+            self.fields = {
+                "Spice_Subckt": "FOO",
+                "Spice_Kind": "physics",
+                "Spice_Include": str(tmp_path / "foo.lib"),
+            }
+            self.pins = [_Pin("1", _Net("NA")), _Pin("2", _Net("NB"))]
+
+    (tmp_path / "foo.lib").write_text(".subckt FOO A B\n.ends\n", encoding="utf-8")
+
+    class _Circuit:
+        parts = [_Part()]
+
+    monkeypatch.setattr("openhac.compiler.spice_gen.get_default_circuit", lambda: _Circuit())
+    with pytest.raises(OpenHaCError, match="SPS-051"):
+        generate_spice(str(tmp_path / "x.cir"), analysis_lines=[".op"], signoff=True, allow_behavioral=True)
+
+
+def test_sps059_fuse_default_refused_under_signoff(tmp_path, monkeypatch):
+    class _Net:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _Pin:
+        def __init__(self, num, net):
+            self.num = num
+            self.net = net
+
+    class _Part:
+        def __init__(self):
+            self.ref = "F1"
+            self.refdes = "F1"
+            self.value = "F_24V"
+            self.name = "Fuse"
+            self.fields = {}
+            self.pins = [_Pin("1", _Net("3V3")), _Pin("2", _Net("GND"))]
+
+    class _Circuit:
+        parts = [_Part()]
+
+    monkeypatch.setattr("openhac.compiler.spice_gen.get_default_circuit", lambda: _Circuit())
+    with pytest.raises(OpenHaCError, match="SPS-015"):
+        generate_spice(str(tmp_path / "f.cir"), analysis_lines=[".op"], signoff=True)
+
+
 def test_sps005_ic_without_model_fails_signoff(tmp_path, monkeypatch):
     class _Net:
         def __init__(self, name: str):
@@ -684,6 +793,147 @@ def test_sps034_require_vendor_dir_fails(monkeypatch):
     b = Board(size_mm=(10.0, 10.0), quality_gates={})
     with pytest.raises(E, match="SPS-034"):
         b.simulate("x", spice_signoff=True, require_vendor_models=True, run_ngspice=False)
+
+
+def test_sps053_vendor_bench_requires_vendor_dir_signoff(tmp_path, monkeypatch):
+    """SPS-053: sign-off raises when a vendor model bench needs OPENHAC_SPICE_VENDOR_DIR."""
+    monkeypatch.delenv("OPENHAC_SPICE_VENDOR_DIR", raising=False)
+    monkeypatch.setattr("openhac.compiler.spice_models.vendor_dir", lambda: None)
+
+    lib = tmp_path / "v.lib"
+    lib.write_text(".subckt FOO A B\nR1 A B 1k\n.ends\n", encoding="utf-8")
+    digest = file_sha256(lib)
+
+    class _Net:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _Pin:
+        def __init__(self, num, name, net):
+            self.num = num
+            self.number = num
+            self.name = name
+            self.net = net
+
+    class _Part:
+        def __init__(self):
+            self.ref = "U1"
+            self.refdes = "U1"
+            self.value = "VEND_X"
+            self.name = "IC"
+            self.fields = {
+                "Spice_Subckt": "FOO",
+                "Spice_Kind": "vendor",
+                "Spice_Include": str(lib),
+                "Spice_Model_Sha256": digest,
+                "Spice_Pin_Map": json.dumps(
+                    [
+                        {"num": "1", "name": "A", "subckt_index": 1},
+                        {"num": "2", "name": "B", "subckt_index": 2},
+                    ]
+                ),
+                "MPN": "VEND_X",
+            }
+            self.pins = [
+                _Pin("1", "A", _Net("3V3")),
+                _Pin("2", "B", _Net("GND")),
+            ]
+
+    class _Circuit:
+        parts = [_Part()]
+
+    monkeypatch.setattr("openhac.compiler.spice_gen.get_default_circuit", lambda: _Circuit())
+    monkeypatch.setattr(
+        "openhac.compiler.ngspice_runner.run_ngspice_headless",
+        lambda cir, log_path=None, **kw: str(tmp_path / "fake.ngspice.log"),
+    )
+    (tmp_path / "fake.ngspice.log").write_text("ngspice fake\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "openhac.compiler.ngspice_runner.parse_ngspice_op_voltages",
+        lambda text: {"3V3": 3.3},
+    )
+
+    from openhac.core.board import Board
+
+    board = Board(size_mm=(10.0, 10.0))
+    board.declare_spice_rail("3V3", 3.3)
+    with pytest.raises(OpenHaCError, match="SPS-053"):
+        board.simulate(
+            "vend",
+            spice_signoff=True,
+            output_dir=tmp_path,
+            allow_behavioral_spice_models=True,
+            run_model_benches=True,
+        )
+
+
+def test_sps053_vendor_bench_skipped_in_handoff(tmp_path, monkeypatch):
+    """SPS-053: handoff audits a skip when vendor dir is unset."""
+    monkeypatch.delenv("OPENHAC_SPICE_VENDOR_DIR", raising=False)
+
+    lib = tmp_path / "v.lib"
+    lib.write_text(".subckt FOO A B\nR1 A B 1k\n.ends\n", encoding="utf-8")
+    digest = file_sha256(lib)
+
+    class _Net:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _Pin:
+        def __init__(self, num, name, net):
+            self.num = num
+            self.number = num
+            self.name = name
+            self.net = net
+
+    class _Part:
+        def __init__(self):
+            self.ref = "U1"
+            self.refdes = "U1"
+            self.value = "VEND_Y"
+            self.name = "IC"
+            self.fields = {
+                "Spice_Subckt": "FOO",
+                "Spice_Kind": "vendor",
+                "Spice_Include": str(lib),
+                "Spice_Model_Sha256": digest,
+                "Spice_Pin_Map": json.dumps(
+                    [
+                        {"num": "1", "name": "A", "subckt_index": 1},
+                        {"num": "2", "name": "B", "subckt_index": 2},
+                    ]
+                ),
+                "MPN": "VEND_Y",
+            }
+            self.pins = [
+                _Pin("1", "A", _Net("3V3")),
+                _Pin("2", "B", _Net("GND")),
+            ]
+
+    class _Circuit:
+        parts = [_Part()]
+
+    monkeypatch.setattr("openhac.compiler.spice_gen.get_default_circuit", lambda: _Circuit())
+    monkeypatch.setattr("openhac.compiler.spice_models.vendor_dir", lambda: None)
+
+    from openhac.core.board import Board
+
+    board = Board(size_mm=(10.0, 10.0))
+    board.declare_spice_rail("3V3", 3.3)
+    board.simulate(
+        "vend_h",
+        spice_signoff=False,
+        output_dir=tmp_path,
+        run_ngspice=False,
+        run_model_benches=True,
+        allow_behavioral_spice_models=True,
+    )
+    audit = getattr(board, "_spice_signoff_audit", None) or {}
+    skipped = audit.get("skipped_benches") or [
+        b for b in (audit.get("benches") or []) if b.get("skipped") or b.get("code") == "SPS-053"
+    ]
+    assert skipped
+    assert any(r.get("code") == "SPS-053" for r in skipped)
 
 
 def test_sps044_failed_signoff_writes_coverage_audit(tmp_path, monkeypatch):

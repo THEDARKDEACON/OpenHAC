@@ -7,7 +7,6 @@ to prevent test pollution.
 
 import os
 import sqlite3
-import tempfile
 
 import pytest
 
@@ -15,12 +14,37 @@ from openhac.core.dotenv_load import apply_kicad_env_aliases
 
 apply_kicad_env_aliases()
 
+@pytest.fixture(scope="session")
+def _hermetic_catalog_path(tmp_path_factory):
+    """One empty catalog for the whole run, as in CI.
+
+    Without this, unit tests fell back to the developer's ``openhac/database/openhac.db``
+    and passed or failed depending on whatever that machine had cached.
+    """
+    return str(tmp_path_factory.mktemp("catalog") / "openhac.db")
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip ``@pytest.mark.network`` tests unless OPENHAC_TEST_NETWORK=1."""
+    if os.environ.get("OPENHAC_TEST_NETWORK") == "1":
+        return
+    skip = pytest.mark.skip(reason="live part-API test; set OPENHAC_TEST_NETWORK=1 to run")
+    for item in items:
+        if "network" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
-def _isolate_machine_openhac_env(monkeypatch):
-    """CODE-002: unit tests do not inherit machine OPENHAC_* or repo .env."""
+def _isolate_machine_openhac_env(request, monkeypatch, _hermetic_catalog_path):
+    """CODE-002: unit tests do not inherit machine OPENHAC_*, repo .env, or the local catalog."""
     for key in list(os.environ):
         if key.startswith("OPENHAC_"):
             monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENHAC_DB_PATH", _hermetic_catalog_path)
+    # Offline by default (CI sets OPENHAC_NO_NETWORK=1, but the loop above used to strip it,
+    # so the suite queried live part APIs). Tests of the network policy delenv this.
+    if request.node.get_closest_marker("network") is None:
+        monkeypatch.setenv("OPENHAC_NO_NETWORK", "1")
     yield
     from openhac.core.base import Component, _SharedCatalogDb
 

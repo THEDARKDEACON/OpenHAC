@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from openhac.compiler.compile_pipeline import CompileState, run_compile_loop
-from openhac.compiler.rule_check import DRCViolationError, run_drc
+from openhac.compiler.rule_check import run_drc
 from openhac.core.board import Board
 from openhac.core.base import Module
 
@@ -60,7 +60,13 @@ def test_run_compile_loop_raises_after_exhausting_attempts(tmp_path) -> None:
 
 def test_retry_clears_leftover_placement_before_prelayout_drc(tmp_path) -> None:
     """Attempt-1 layout coords must not DRC-fail attempt-2 before autoroute/DSN."""
-    b = Board(size_mm=None, compile_goal="fabrication", quality_gates={"max_attempts": 2})
+    # Fabrication defaults enable REL-001 cap derating, which needs declared rails.
+    b = Board(
+        size_mm=None,
+        compile_goal="fabrication",
+        quality_gates={"max_attempts": 2},
+        declared_supply_voltages_v={"VBUS": 5.0},
+    )
     mod = Module("UsbJack")
     mod.width = 30.0
     mod.height = 10.0

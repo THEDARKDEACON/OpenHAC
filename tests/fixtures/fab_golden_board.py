@@ -56,7 +56,13 @@ gnd = Net("GND")
 node_a = ResistorNode("A", vcc, gnd)
 node_b = ResistorNode("B", vcc, gnd)
 
-board = Board(size_mm=(50.0, 40.0), compile_goal="handoff")
+board = Board(
+    size_mm=(50.0, 40.0),
+    compile_goal="handoff",
+    declared_supply_voltages_v={"3V3": 3.3},  # REL-001 derating reference under fabrication
+)
 board.add_module(node_a)
 board.add_module(node_b)
 board.connect(node_a.expose_interface("power"), node_b.expose_interface("power"))
+# PWR-022: two 10 kΩ loads across 3V3 draw 2 × 3.3 V / 10 kΩ ≈ 0.66 mA.
+board.set_net_current("3V3", 0.00066, note="2 × 10 kΩ across 3V3")

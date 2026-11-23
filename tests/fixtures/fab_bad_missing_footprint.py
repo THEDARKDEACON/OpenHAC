@@ -44,5 +44,12 @@ class BadFpNode(Module):
 
 vcc = Net("3V3")
 gnd = Net("GND")
-board = Board(size_mm=(40.0, 30.0), compile_goal="fabrication")
+# Satisfy the electrical gates (REL-001, PWR-022) so the compile reaches layout and is
+# refused for the reason under test: the footprint library does not exist (FAB-003).
+board = Board(
+    size_mm=(40.0, 30.0),
+    compile_goal="fabrication",
+    declared_supply_voltages_v={"3V3": 3.3},
+)
 board.add_module(BadFpNode("A", vcc, gnd))
+board.set_net_current("3V3", 0.00066, note="2 x 10 kOhm across 3V3")

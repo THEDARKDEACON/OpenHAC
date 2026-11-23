@@ -34,6 +34,9 @@ def test_generate_spice_custom_analysis_and_include(tmp_path):
 
 
 def test_generate_spice_subckt_from_part_field(tmp_path):
+    """SPS-051: subckt without pin_map is comment-skipped in handoff (not pin-number order)."""
+    import warnings
+
     vcc, gnd = Net("3V3"), Net("GND")
     Part("power", "PWR_FLAG")[1] += vcc
     Part("power", "PWR_FLAG")[1] += gnd
@@ -43,10 +46,13 @@ def test_generate_spice_subckt_from_part_field(tmp_path):
     r.fields["Spice_Subckt"] = "MY_SUBCKT"
 
     out = tmp_path / "sub.cir"
-    generate_spice(str(out))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        generate_spice(str(out))
     text = out.read_text(encoding="utf-8")
-    assert "MY_SUBCKT" in text
-    assert any(
+    assert any("SPS-051" in str(w.message) for w in caught)
+    assert any("skipped R1" in ln and "SPS-051" in ln for ln in text.splitlines())
+    assert not any(
         ln.strip().startswith("X") and "MY_SUBCKT" in ln for ln in text.splitlines()
     )
 
@@ -91,6 +97,22 @@ def test_extract_passive_spice_value_from_generic_names():
     assert extract_passive_spice_value("Resistor 4.7k 0805", kind="R") == "4.7k"
     assert extract_passive_spice_value("Inductor 10uH 0805", kind="L") == "10u"
     assert extract_passive_spice_value("R_PUTRUNK_SDA", kind="R") is None
+
+
+def test_sps050_si_prefix_meg_vs_milli():
+    """SPS-050: capital M is mega; lowercase m is milli."""
+    cases = [
+        ("1M", "R", "1meg"),
+        ("10M", "R", "10meg"),
+        ("4M7", "R", "4.7meg"),
+        ("2.2MEG", "R", "2.2meg"),
+        ("1m", "R", "1m"),
+        ("1mH", "L", "1m"),
+        ("100mR", "R", "100m"),
+        ("1MΩ", "R", "1meg"),
+    ]
+    for text, kind, expected in cases:
+        assert extract_passive_spice_value(text, kind=kind) == expected, (text, kind)
 
 
 def test_generate_spice_passive_generic_name_and_skips_ics(tmp_path):

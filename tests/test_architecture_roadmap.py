@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
-import pytest
 
 from openhac.compiler.cluster_affinity import (
     apply_cluster_affinity,
@@ -66,6 +64,38 @@ def test_explicit_cluster_with():
     apply_satellite_offsets_after_z3(b)
     assert c.placed_x is not None
     assert c.placed_x > a.placed_x
+
+
+def test_cluster_with_chain_flattens_to_root():
+    """pdn←batt, b12←pdn, b5←b12 must all merge into batt (not nested skip rooms)."""
+    b = Board((200, 120))
+    batt = _Ic("Batt48VIn")
+    pdn = _Caps("PdnFilter48")
+    b12 = _Caps("Buck12From48")
+    b5 = _Caps("Buck5From12")
+    for m, w, h in ((batt, 12.0, 7.0), (pdn, 10.0, 6.0), (b12, 8.0, 4.0), (b5, 7.0, 3.5)):
+        m.width, m.height = w, h
+        b.add_module(m)
+    pdn.cluster_with(batt)
+    b12.cluster_with(pdn)
+    b5.cluster_with(b12)
+    pairs = discover_cluster_pairs(b)
+    roots = {id(p) for p, _s in pairs}
+    sats = {id(s) for _p, s in pairs}
+    assert roots == {id(batt)}
+    assert sats == {id(pdn), id(b12), id(b5)}
+    apply_cluster_affinity(b)
+    assert pdn._z3_skip and b12._z3_skip and b5._z3_skip
+    assert not getattr(batt, "_z3_skip", False)
+    assert batt in z3_modules(b)
+    assert pdn not in z3_modules(b)
+    # Root room must cover the whole power chain, not just the first satellite.
+    assert batt.width >= 12.0 + 10.0 - 0.1
+    batt.placed_x, batt.placed_y = 5.0, 5.0
+    apply_satellite_offsets_after_z3(b)
+    for sat in (pdn, b12, b5):
+        assert sat.placed_x is not None and sat.placed_x >= 0.0
+        assert sat.placed_y is not None and sat.placed_y >= 0.0
 
 
 def test_want_multi_sheet_env_policy(monkeypatch):

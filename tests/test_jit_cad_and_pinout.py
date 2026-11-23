@@ -11,6 +11,7 @@ from openhac.core.board import Board
 from openhac.core.circuit import reset_default_circuit
 
 
+@pytest.mark.network
 def test_authentic_manufacturer_pinout_c2040():
     """Verify Component('C2040') extracts authentic manufacturer pinout from vendor CAD."""
     c = Component("C2040")
@@ -46,6 +47,7 @@ def test_pinout_from_kicad_symbol_id_builtin():
     assert "A" in pin_names or "K" in pin_names or "~" in pin_names
 
 
+@pytest.mark.network
 def test_schematic_embeds_authentic_vendor_symbol(tmp_path: Path):
     """Verify that schematic generation with a JIT-downloaded part embeds the authentic vendor symbol."""
     reset_default_circuit()

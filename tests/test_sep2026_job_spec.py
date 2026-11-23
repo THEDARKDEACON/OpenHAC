@@ -115,7 +115,6 @@ def test_fab013_enrich_lookup_failed_aborts(monkeypatch, tmp_path):
         lambda **k: Res(),
     )
     monkeypatch.setattr("openhac.database.enrich.network_allowed", lambda: True)
-    monkeypatch.setattr("openhac.database.enrich._get_override_asset", lambda *a, **k: None)
     with pytest.raises(RuntimeError, match="FAB-013"):
         phase_enrich_parts(state)
 
@@ -237,7 +236,10 @@ def test_code003_switching_reg_no_mock_pins():
     from openhac.stdlib.power import SwitchingRegulator
 
     reg = SwitchingRegulator("R", v_in_nominal=12.0, v_out=5.0, current_min=1.0, l_value="10uH")
-    with pytest.raises(ValueError, match="CODE-003"):
+    from openhac.core.exceptions import OpenHaCError
+
+    # A part with no pinout is refused (no mock pin maps, no invented pins).
+    with pytest.raises(OpenHaCError, match="No pinout"):
         reg._build_circuit({"generic_name": "UNKNOWN_BUCK", "category": "ic"})
 
 
@@ -300,7 +302,7 @@ def test_code006_invented_pins_counted(monkeypatch):
     from openhac.core.pin_resolution import get_pins_from_data
 
     core_base._IMPLICIT_PIN_EVENTS.clear()
-    pins = get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "WEIRD-PKG"})
+    pins = get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "SOIC-8"})
     assert any(str(p.name).startswith("Pin_") for p in pins)
     assert any(e.get("invented") for e in core_base._IMPLICIT_PIN_EVENTS)
 
@@ -382,8 +384,11 @@ def test_sps045_island_declared_on_board():
 
 
 def test_code002_openhac_env_isolated():
-    for key in ("OPENHAC_DETERMINISTIC", "OPENHAC_NO_NETWORK", "OPENHAC_DEFER_COPPER_POURS"):
+    # Machine flags never leak in; the suite pins only an isolated catalog and offline mode.
+    for key in ("OPENHAC_DETERMINISTIC", "OPENHAC_DEFER_COPPER_POURS"):
         assert key not in os.environ
+    assert os.environ.get("OPENHAC_NO_NETWORK") == "1"
+    assert "pytest" in os.environ.get("OPENHAC_DB_PATH", "")
 
 
 def test_sso012_svg_helper_never_runs_erc():
@@ -419,8 +424,8 @@ def test_package_template_pins_are_instance_copies():
     """PERF-001 auto-fills package=0805; templates must not share Pin objects."""
     from openhac.templates.packages import get_package_template
 
-    a = get_package_template("0805")
-    b = get_package_template("0805")
+    a = get_package_template("0805", "Resistors")
+    b = get_package_template("0805", "Resistors")
     assert a is not None and b is not None
     assert a[0] is not b[0]
     a[0].net = object()

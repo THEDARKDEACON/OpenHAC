@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 import pytest
 from skidl import Net, Part
 
 from openhac.compiler.elaborator import elaborate
-from openhac.compiler.schematic_gen import generate_schematic
 from openhac.core.base import Module
 from openhac.core.board import Board
-from openhac.core.circuit import Circuit
 from openhac.schematic.hierarchical_layout import (
     generate_hierarchical_schematic,
     summarize_hierarchical_schematic,

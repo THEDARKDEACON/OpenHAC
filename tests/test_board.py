@@ -1,6 +1,6 @@
 """Tests for openhac.core.board — Board constraints, validation, compile pipeline."""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 import pytest
 from openhac.core.net import Net
@@ -8,7 +8,6 @@ from openhac.core.net import Net
 from openhac.core.base import (
     Module,
     Component,
-    Interface,
     UnconnectedInterfaceError,
 )
 from openhac.core.board import Board

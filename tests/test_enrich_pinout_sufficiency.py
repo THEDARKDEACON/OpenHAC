@@ -70,44 +70,22 @@ def test_refdes_prefix_xtal_not_switch() -> None:
             "switches",
             generic_name="XTAL_8MHZ_3225",
         )
-        == "X"
+        == "Y"  # KiCad Device:Crystal prefix
     )
 
 
-def test_refdes_prefix_tja1051_not_diode() -> None:
-    assert (
-        Component._get_refdes_prefix(
-            object(),
-            "Diodes - General Purpose",
-            generic_name="CAN_TJA1051",
-        )
-        == "U"
-    )
-    assert (
-        Component._get_refdes_prefix(
-            object(),
-            "Diodes - General Purpose",
-            mpn="TJA1051T/3",
-        )
-        == "U"
-    )
+def test_refdes_prefix_comes_from_category_not_part_numbers() -> None:
+    """No per-part exceptions: a mis-categorised row is fixed in catalog data (overlay)."""
+    assert Component._get_refdes_prefix(object(), "Diodes - General Purpose", mpn="TJA1051T/3") == "D"
+    assert Component._get_refdes_prefix(object(), "Interface - CAN", mpn="TJA1051T/3") == "U"
 
 
 def test_normalize_sensor_category_for_db() -> None:
     assert _normalize_sensor_category_for_db("accelerometers") == "ic"
     assert _normalize_sensor_category_for_db("Magnetometers") == "ic"
     assert _normalize_sensor_category_for_db("resistors") == "resistors"
-    assert (
-        _normalize_sensor_category_for_db(
-            "Diodes - General Purpose",
-            generic_name="CAN_TJA1051",
-        )
-        == "ic"
-    )
-    assert (
-        _normalize_sensor_category_for_db("Diodes - General Purpose", mpn="TJA1051T")
-        == "ic"
-    )
+    # No part-number special cases (the TJA1051 override hid a wrong catalog category).
+    assert _normalize_sensor_category_for_db("Diodes - General Purpose", mpn="TJA1051T") == "Diodes - General Purpose"
     assert (
         _normalize_sensor_category_for_db("switches", generic_name="XTAL_8MHZ_3225")
         == "crystals"

@@ -172,8 +172,6 @@ def test_manifest_round4_traceability_fields(tmp_path, tmp_db, monkeypatch):
     assert data.get("rel003_test_point_min_count_by_net") == {"3v3": 1}
     assert (data.get("reliability_policy") or {}).get("test_point_min_count_by_net") == {"3v3": 1}
     assert data.get("bom_alternates_schema") == "openhac.bom_alternates.v1"
-    assert data.get("mfg001_fab_export_cli") == "kicad-cli pcb export gerbers"
-    assert data.get("mfg002_assembly_export_cli") == "kicad-cli pcb export pos"
     sf = data.get("sim002_spice_cli_flags") or {}
     assert sf.get("spice_line") == "--spice-line"
     assert sf.get("spice_preset") == "--spice-preset"

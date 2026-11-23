@@ -1,4 +1,4 @@
-"""Unit tests for IPC-2152 → Specctra / FreeRouting width handoff."""
+"""Unit tests for IPC-2221 → Specctra / FreeRouting width handoff."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from openhac.compiler.pcb_physics import (
     _ipc2152_width_mm,
     _netclass_for_current,
     assert_dsn_netclass_widths,
+    mark_dsn_nets_no_autoroute,
     patch_dsn_ipc_widths,
 )
 from openhac.compiler.autoroute_cli import export_dsn_with_ipc_widths, run_freerouting
@@ -60,6 +61,27 @@ def test_patch_dsn_ipc_widths(tmp_path: Path):
         strict=False,
     )
     assert viols == []
+
+
+def test_mark_dsn_nets_no_autoroute(tmp_path: Path):
+    """PRO-002: locked nets get Specctra (type fix)."""
+    dsn = tmp_path / "board.dsn"
+    dsn.write_text(
+        """(pcb board
+  (network
+    (net USB_DP (pins U1-1))
+    (net USB_DM (pins U1-2))
+    (net SIG (pins U1-3))
+  )
+)
+""",
+        encoding="utf-8",
+    )
+    n = mark_dsn_nets_no_autoroute(dsn, ["USB_DP", "USB_DM"])
+    assert n == 2
+    text = dsn.read_text(encoding="utf-8")
+    assert text.count("(type fix)") == 2
+    assert "(net SIG" in text and "(type fix)" not in text.split("(net SIG")[1][:40]
 
 
 def test_export_dsn_with_ipc_widths_writes_file(tmp_path: Path, monkeypatch):

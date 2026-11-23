@@ -21,9 +21,10 @@ def test_export_raises_when_kicad_cli_missing(mock_which, tmp_path):
         export_fabrication_bundle(pcb, tmp_path / "out")
 
 
+@patch("openhac.compiler.export_fab._try_optional_pcb_export", return_value=None)
 @patch("openhac.compiler.export_fab.subprocess.run")
 @patch("openhac.compiler.export_fab._which_kicad_cli", return_value="/bin/kicad-cli")
-def test_export_runs_gerbers_drill_and_pos(mock_which, mock_run, tmp_path):
+def test_export_runs_gerbers_drill_and_pos(mock_which, mock_run, _opt, tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text("(kicad_pcb)\n")
     mock_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
@@ -39,9 +40,10 @@ def test_export_runs_gerbers_drill_and_pos(mock_which, mock_run, tmp_path):
     assert len(pos_cmds) == 2
 
 
+@patch("openhac.compiler.export_fab._try_optional_pcb_export", return_value=None)
 @patch("openhac.compiler.export_fab.subprocess.run")
 @patch("openhac.compiler.export_fab._which_kicad_cli", return_value="/bin/kicad-cli")
-def test_export_raises_on_gerber_failure(mock_which, mock_run, tmp_path):
+def test_export_raises_on_gerber_failure(mock_which, mock_run, _opt, tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text("(kicad_pcb)\n")
     mock_run.return_value = MagicMock(returncode=1, stderr="plot failed", stdout="")
@@ -50,9 +52,10 @@ def test_export_raises_on_gerber_failure(mock_which, mock_run, tmp_path):
         export_fabrication_bundle(pcb, tmp_path / "out", include_pos=False)
 
 
+@patch("openhac.compiler.export_fab._try_optional_pcb_export", return_value=None)
 @patch("openhac.compiler.export_fab.subprocess.run")
 @patch("openhac.compiler.export_fab._which_kicad_cli", return_value="/bin/kicad-cli")
-def test_export_skips_pos_when_disabled(mock_which, mock_run, tmp_path):
+def test_export_skips_pos_when_disabled(mock_which, mock_run, _opt, tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text("(kicad_pcb)\n")
     mock_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
@@ -61,9 +64,10 @@ def test_export_skips_pos_when_disabled(mock_which, mock_run, tmp_path):
     assert mock_run.call_count == 2
 
 
+@patch("openhac.compiler.export_fab._try_optional_pcb_export", return_value=None)
 @patch("openhac.compiler.export_fab.subprocess.run")
 @patch("openhac.compiler.export_fab._which_kicad_cli", return_value="/bin/kicad-cli")
-def test_export_ipc2581_when_requested(mock_which, mock_run, tmp_path):
+def test_export_ipc2581_when_requested(mock_which, mock_run, _opt, tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text("(kicad_pcb)\n")
     mock_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
@@ -77,7 +81,29 @@ def test_export_ipc2581_when_requested(mock_which, mock_run, tmp_path):
 
 @patch("openhac.compiler.export_fab.subprocess.run")
 @patch("openhac.compiler.export_fab._which_kicad_cli", return_value="/bin/kicad-cli")
-def test_export_zip_is_deterministic(mock_which, mock_run, tmp_path):
+def test_export_fab064_skips_missing_ipcd356(mock_which, mock_run, tmp_path):
+    """FAB-064: unsupported ipcd356/odb must not fail the bundle."""
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)\n")
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None):
+        if cmd[-1:] == ["--help"] or (len(cmd) >= 4 and cmd[1:4] == ["pcb", "export", "--help"]):
+            return MagicMock(returncode=0, stdout="gerbers\ndrill\npos\n", stderr="")
+        if "ipcd356" in cmd or "odb" in cmd:
+            return MagicMock(returncode=2, stderr="unknown command", stdout="")
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    mock_run.side_effect = fake_run
+    export_fabrication_bundle(pcb, tmp_path / "out", include_pos=False)
+    cmds = [c.args[0] for c in mock_run.call_args_list]
+    assert any("gerbers" in cmd for cmd in cmds)
+    assert any("drill" in cmd for cmd in cmds)
+
+
+@patch("openhac.compiler.export_fab._try_optional_pcb_export", return_value=None)
+@patch("openhac.compiler.export_fab.subprocess.run")
+@patch("openhac.compiler.export_fab._which_kicad_cli", return_value="/bin/kicad-cli")
+def test_export_zip_is_deterministic(mock_which, mock_run, _opt, tmp_path):
     import zipfile
 
     pcb = tmp_path / "b.kicad_pcb"

@@ -32,13 +32,12 @@ def test_fabrication_mode_raises_if_freerouting_missing(monkeypatch, tmp_path: P
         raise FreeRoutingNotFoundError("no jar")
 
     monkeypatch.setattr(ar, "run_freerouting", _no_freerouting)
-    monkeypatch.setattr(ar, "fallback_route_with_pcbnew", lambda *_a, **_k: None)
 
     with pytest.raises(AutorouterFailedError):
         phase_autoroute(state)
 
 
-def test_handoff_mode_falls_back_if_freerouting_missing(monkeypatch, tmp_path: Path) -> None:
+def test_handoff_mode_leaves_board_unrouted_if_freerouting_missing(monkeypatch, tmp_path: Path) -> None:
     b = Board((10, 10), compile_goal="handoff")
     state = CompileState(
         board=b,
@@ -60,16 +59,12 @@ def test_handoff_mode_falls_back_if_freerouting_missing(monkeypatch, tmp_path: P
     def _no_freerouting(_pcb_path: str, **_kw) -> None:
         raise FreeRoutingNotFoundError("no jar")
 
-    called = {"fallback": 0}
-
-    def _fallback(*_a, **_k) -> None:
-        called["fallback"] += 1
-
     monkeypatch.setattr(ar, "run_freerouting", _no_freerouting)
-    monkeypatch.setattr(ar, "fallback_route_with_pcbnew", _fallback)
 
     phase_autoroute(state)
-    assert called["fallback"] == 1
+    # No fake copper: the board stays unrouted and the manifest path says so.
+    assert b._last_autoroute_path == "unrouted"
+    assert Path(state.pcb_path).read_text() == "dummy"
 
 
 def test_no_route_still_exports_specctra_dsn(monkeypatch, tmp_path: Path) -> None:

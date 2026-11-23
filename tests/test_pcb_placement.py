@@ -6,8 +6,10 @@ from openhac.compiler.pcb_placement import (
     _pin_covers_footprint_pad,
     collect_skidl_part_positions,
     find_pad_for_pin,
+    footprint_name_aliases,
     footprint_search_roots,
     kicad_mod_pad_numbers,
+    load_footprint_with_aliases,
     parse_footprint_id,
     pin_pad_coverage_warnings,
 )
@@ -249,6 +251,24 @@ class TestParseFootprintId:
         assert parse_footprint_id("R_0805") is None
 
 
+class TestFootprintNameAliases:
+
+    def test_vssop_to_msop(self):
+        names = footprint_name_aliases("VSSOP-10_3x3mm_P0.5mm")
+        assert names[0] == "VSSOP-10_3x3mm_P0.5mm"
+        assert "MSOP-10_3x3mm_P0.5mm" in names
+
+    def test_load_falls_back_to_alias(self):
+        class _Plug:
+            def FootprintLoad(self, _dir, name):
+                if name.startswith("MSOP-"):
+                    return object()
+                return None
+
+        fp = load_footprint_with_aliases(_Plug(), "/fake", "VSSOP-10_3x3mm_P0.5mm")
+        assert fp is not None
+
+
 class TestFootprintSearchRoots:
 
     def test_env_override(self, monkeypatch, tmp_path):
@@ -310,7 +330,9 @@ def test_find_pad_for_pin_name_and_led_alias():
     p = "/usr/share/kicad/footprints/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod"
     if not os.path.isfile(p):
         pytest.skip("KiCad stock footprints not at expected path")
-    plug = pcbnew.PCB_IO_MGR.PluginFind(pcbnew.PCB_IO_MGR.KICAD_SEXP)
+    from openhac.compiler.pcb_placement import _get_kicad_sexp_plugin
+
+    plug = _get_kicad_sexp_plugin(pcbnew)
     fp = plug.FootprintLoad(os.path.dirname(p), "R_0603_1608Metric")
     assert find_pad_for_pin(fp, "1", None) is not None
     assert find_pad_for_pin(fp, "3", "1") is not None  # wrong num, name matches pad 1

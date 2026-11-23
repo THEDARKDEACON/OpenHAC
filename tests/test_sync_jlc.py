@@ -2,7 +2,6 @@
 
 import json
 from unittest.mock import patch, MagicMock
-from io import BytesIO
 
 import pytest
 
@@ -18,7 +17,6 @@ from openhac.database.sync_jlc import (
     _component_row_from_jlc_item,
     _footprint_compatible_with_request,
     _package_reflected_in_footprint,
-    CATEGORY_ENDPOINTS,
 )
 
 
@@ -90,7 +88,7 @@ class TestPackageToFootprint:
 
     def test_unknown_package_fallback(self):
         fp = _package_to_footprint("resistors", "9999")
-        assert fp == "9999"
+        assert fp == ""  # unknown package: no footprint (raw package string is not a footprint id)
 
     def test_diode_sma_do214_alias(self):
         fp = _package_to_footprint("diodes", "SMA(DO-214AC)")
@@ -120,7 +118,7 @@ class TestPackageToFootprint:
         )
         fp = _package_to_footprint("fuses", "2410", allow_easyeda=False)
         assert "Fuseholder" not in fp
-        assert fp == "2410"
+        assert fp == ""  # no compatible library footprint
 
     def test_rejects_incompatible_sensor_mics_fuzzy(self, monkeypatch):
         monkeypatch.setattr(
@@ -184,7 +182,7 @@ class TestPackageToFootprint:
         )
         fp = _package_to_footprint("capacitors", "SMD,3.2x1.6mm", lcsc="C7171")
         assert isinstance(fp, str)
-        assert fp == "SMD,3.2x1.6mm"
+        assert fp == ""  # EasyEDA failure does not turn the package string into a footprint
 
 
 # ---------------------------------------------------------------------------

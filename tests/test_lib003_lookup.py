@@ -73,8 +73,16 @@ def test_insert_component_strips_openhac_internal_fields(tmp_path):
     row = _minimal_comp_data("R_strip")
     row[LOOKUP_CONFIDENCE_KEY] = CONFIDENCE_HIGH
     db.insert_component(row, ignore_duplicate=True)
-    got = db.get_component("R_strip")
-    assert LOOKUP_CONFIDENCE_KEY not in got
+    import sqlite3
+
+    with sqlite3.connect(str(tmp_path / "strip.db")) as conn:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(components)")}
+        stored = conn.execute("SELECT jit_confidence FROM components WHERE generic_name='R_strip'").fetchone()
+    # Internal keys never become columns; the confidence is persisted in jit_confidence ...
+    assert not any(c.startswith("_openhac_") for c in cols)
+    assert stored == (CONFIDENCE_HIGH,)
+    # ... and re-attached in memory on read so strict JIT gates apply to cached rows.
+    assert db.get_component("R_strip")[LOOKUP_CONFIDENCE_KEY] == CONFIDENCE_HIGH
 
 
 def test_live_lookup_insert_failure_raises(tmp_db, monkeypatch):

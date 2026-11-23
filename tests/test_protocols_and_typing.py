@@ -3,26 +3,18 @@
 import pytest
 
 from openhac import (
-    AnalogDomain,
     DesignContext,
     DifferentialPair,
     DigitalDomain,
     DomainKind,
-    ElectricalDomain,
     ERCDomainMismatchError,
     ERCDriverContentionError,
-    ERCFloatingInputError,
-    ERCUnconnectedPinError,
     I2C,
     InOut,
     Input,
     JTAG,
-    OpenDrain,
-    OpenHaCError,
     Output,
-    Passive,
     PowerDomain,
-    PowerIn,
     PowerOut,
     Protocol,
     ProtocolCompatibilityError,
@@ -184,7 +176,7 @@ class TestFloatingInputsERC002:
         board = Board(size_mm=(50, 50))
         board.strict_mode = True
         with DesignContext("floating_ctx"):
-            c_in = make_test_component("U_IN", pin_type="input")
+            make_test_component("U_IN", pin_type="input")
 
             with pytest.raises(Exception) as excinfo:
                 run_erc(board)

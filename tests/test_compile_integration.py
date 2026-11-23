@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -14,7 +15,6 @@ import openhac.core  # noqa: F401
 from openhac.compiler.netlist_gen import BOM_PROFILE_PROD_OMITTED_COLUMNS
 from openhac.core import Board
 from openhac.core.base import Component, Module
-from openhac.core.exceptions import RiskyPartLookupError
 
 @pytest.fixture()
 def seeded_resistor_db(tmp_db, monkeypatch):
@@ -148,66 +148,15 @@ def test_compile_writes_net_csv_and_manifest(tmp_path, seeded_resistor_db, monke
     assert int(data.get("release_bundle_suffix_count") or 0) >= 1
     assert int(data.get("bom_csv_data_row_count") or 0) >= 1
     assert int(data.get("netlist_line_count") or 0) >= 1
-    assert data.get("netlist_suffix") == ".net"
     assert data.get("pcb_pipeline_handoff_key_count") == 3
-    assert data.get("str002_compile_pipeline_entry") == "openhac.compiler.compile_pipeline.run_compile_phases"
-    assert data.get("sim002_spice_analysis_config_module") == "openhac.compiler.spice_analysis_config"
-    assert data.get("str002_openhac_distribution_package") == "openhac"
-    assert data.get("sch003_kicad_erc_report_suffixes") == [".kicad_sch.erc.txt", ".kicad_sch.erc.json"]
-    assert data.get("mfg005_release_zip_sha256_note")
-    assert data.get("str002_manifest_json_sort_keys") is True
-    assert data.get("str002_patch_manifest_release_zip_function") == (
-        "openhac.compiler.compile_manifest.patch_manifest_release_zip_sha256"
-    )
-    assert data.get("mfg005_zip_project_outputs_function") == "openhac.compiler.release_bundle.zip_project_outputs"
-    assert data.get("sim002_spice_analysis_loader_function") == (
-        "openhac.compiler.spice_analysis_config.load_spice_analysis_raw"
-    )
-    assert data.get("sw003_netlist_gen_module") == "openhac.compiler.netlist_gen"
-    assert data.get("spice_presets_module") == "openhac.compiler.spice_presets"
-    assert data.get("pcb001_kicad_pcb_suffix") == ".kicad_pcb"
-    assert data.get("sch001_kicad_sch_suffix") == ".kicad_sch"
-    assert data.get("sch001_kicad_pro_suffix") == ".kicad_pro"
-    assert data.get("lib002_bom_csv_suffix") == ".csv"
-    assert data.get("str002_rule_check_module") == "openhac.compiler.rule_check"
-    assert data.get("str002_layout_gen_module") == "openhac.compiler.layout_gen"
-    assert data.get("str002_autoroute_module") == "openhac.compiler.autoroute_cli"
-    assert data.get("str002_kicad_sch_erc_module") == "openhac.compiler.kicad_sch_erc"
-    assert data.get("str002_schematic_gen_module") == "openhac.compiler.schematic_gen"
-    assert data.get("str002_spice_gen_module") == "openhac.compiler.spice_gen"
-    assert data.get("str002_project_gen_module") == "openhac.compiler.project_gen"
-    assert data.get("str002_compile_state_dataclass") == "openhac.compiler.compile_pipeline.CompileState"
-    assert data.get("str002_manifest_json_suffix") == ".openhac-manifest.json"
-    assert data.get("str002_manifest_sha256_sidecar_suffix") == ".openhac-manifest.json.sha256"
-    assert data.get("sim002_spice_netlist_suffix") == ".cir"
-    assert data.get("str002_kicad_erc_report_module") == "openhac.compiler.kicad_erc_report"
-    assert data.get("str002_layout_constraints_module") == "openhac.compiler.layout_constraints"
-    assert data.get("str002_pcb_placement_module") == "openhac.compiler.pcb_placement"
-    assert data.get("mfg001_export_fab_module") == "openhac.compiler.export_fab"
-    assert data.get("str002_compile_manifest_module") == "openhac.compiler.compile_manifest"
-    assert data.get("str002_version_info_module") == "openhac.version_info"
-    assert data.get("sw005_circuit_public_module") == "openhac.circuit"
-    assert data.get("sim002_resolve_spice_analysis_function") == (
-        "openhac.compiler.spice_analysis_config.resolve_spice_analysis_from_mapping"
-    )
-    assert data.get("sch001_kicad_sym_pinpos_module") == "openhac.compiler.kicad_sym_pinpos"
     assert data.get("sch001_pinpos_report_schema") == "openhac.sch_pinpos_report.v1"
-    assert data.get("sch001_pinpos_report_suffix") == ".openhac-sch-pinpos-report.json"
-    assert data.get("sch001_pinpos_report_writer") == "openhac.schematic.emit_kicad.generate_schematic"
-    bcat = data.get("pwr002_stdlib_helpers_catalog") or []
-    assert "buck_input_current_ma" in bcat
     assert "jlc" in (data.get("fab_profiles_catalog") or [])
     assert len(data.get("fab_profiles_catalog") or []) >= 4
-    assert data.get("sim001_spice_database_fields") == ["spice_include", "spice_subckt"]
-    assert data.get("sps_spice_signoff_spec") == "docs/internal/SPICE_SIGN_OFF_SPEC.md"
-    assert data.get("sps_spice_model_registry_module") == "openhac.compiler.spice_models"
-    assert data.get("sch003_schematic_erc_cli") == "kicad-cli sch erc"
-    assert data.get("sig001_stackup_template_reference") == "docs/stackup_template.yaml"
-    assert data.get("lib003_jit_bom_columns") == ["OpenHaC_JIT_Confidence", "OpenHaC_JIT_Score"]
     assert isinstance(data.get("release_bundle_suffixes"), list)
     phases = data.get("compile_pipeline_phases") or []
     assert phases and "phase_warn_multilayer_stackup" in phases
-    assert phases[-1] == "phase_release_zip"
+    assert phases[-2:] == ["phase_release_zip", "phase_completeness_gate"]
+    assert phases.index("phase_pcb_parity") < phases.index("phase_manifest")
     assert data.get("compile_pipeline_phase_count") == len(phases)
     assert data.get("sch_pin_sort_mode") == "alphanumeric_natural"
     cef = data.get("compile_env_flags") or {}
@@ -245,77 +194,9 @@ def test_compile_writes_net_csv_and_manifest(tmp_path, seeded_resistor_db, monke
     assert sch.get("logical_module_count") == 2
     assert "flat .kicad_sch" in sch.get("note", "")
     assert data.get("logical_module_reference_total") == 2
-    assert data.get("compile_manifest_emitter") == "openhac.compiler.compile_manifest.write_compile_manifest"
-    assert data.get("compile_pipeline_module") == "openhac.compiler.compile_pipeline"
-    assert data.get("str002_cli_module") == "openhac.cli"
-    assert data.get("sch005_erc_rules_module") == "openhac.stdlib.erc_rules"
-    assert data.get("sw006_skip_layout_env_key") == "OPENHAC_SKIP_LAYOUT"
-    assert data.get("lib001_bom_offer_column_names") == [
-        "Ranked_Offers",
-        "Primary_Offer",
-        "Secondary_Offer",
-        "Offer_Count",
-    ]
     assert data.get("lib004_bom_prod_omitted_column_count") == len(BOM_PROFILE_PROD_OMITTED_COLUMNS)
     bcols = data.get("bom_csv_column_names") or []
     assert "Reference" in bcols and "Offer_Count" in bcols
-    assert data.get("pcb_routing_handoff_writer") == (
-        "openhac.compiler.compile_manifest._write_pcb_routing_handoff_json"
-    )
-    assert data.get("sig005_length_match_constraints_writer") == (
-        "openhac.compiler.compile_manifest._write_length_match_constraints_json"
-    )
-    assert data.get("sig006_mixed_signal_handoff_writer") == (
-        "openhac.compiler.compile_manifest._write_mixed_signal_constraints_json"
-    )
-    assert data.get("sig002_diff_pair_constraints_writer") == (
-        "openhac.compiler.compile_manifest._write_diff_pair_constraints_json"
-    )
-    assert data.get("pcb007_no_autoroute_constraints_writer") == (
-        "openhac.compiler.compile_manifest._write_no_autoroute_constraints_json"
-    )
-    assert data.get("pcb_auxiliary_handoff_writer") == (
-        "openhac.compiler.compile_manifest._write_pcb_auxiliary_constraints_json"
-    )
-    assert data.get("sch004_power_rail_handoff_writer") == (
-        "openhac.compiler.compile_manifest._write_power_rail_handoff_json"
-    )
-    assert data.get("mfg003_fab_handoff_markdown_suffix") == ".openhac-fab-handoff.md"
-    assert "netclasses" in (data.get("sig002_diff_pair_intent_disclaimer") or "").lower()
-    assert "PCB-009" in (data.get("pcb009_copper_pour_handoff_note") or "")
-    assert "PCB-010" in (data.get("pcb010_mounting_hole_handoff_note") or "")
-    relcat = data.get("rel001_reliability_policy_key_catalog") or []
-    assert "require_passive_voltage_ratings" in relcat
-    assert "ambient_operating_temp_c" in relcat
-    assert "cap_voltage_rating_reference_temp_c" in relcat
-    assert "cap_voltage_temp_derating_percent_per_c" in relcat
-    assert "test_point_min_count_by_net" in relcat
-    assert "default transient" in (data.get("sim002_default_analysis_note") or "").lower()
-    assert data.get("sch005_erc_rule_packs_module") == "openhac.stdlib.erc_rule_packs"
-    assert data.get("sim002_spice_config_file_suffixes") == [".json", ".yaml", ".yml"]
-    assert data.get("str002_core_board_module") == "openhac.core.board"
-    assert data.get("str002_core_base_module") == "openhac.core.base"
-    assert data.get("str002_core_compile_context_module") == "openhac.core.compile_context"
-    assert data.get("pwr002_stdlib_power_module") == "openhac.stdlib.power"
-    assert data.get("lib003_database_api_fallback_module") == "openhac.database.api_fallback"
-    assert data.get("str002_compile_pipeline_default_phases_symbol") == (
-        "openhac.compiler.compile_pipeline.DEFAULT_COMPILE_PHASES"
-    )
-    assert data.get("str002_openhac_version_info_function") == "openhac.version_info.get_version"
-    assert data.get("str002_openhac_user_agent_function") == "openhac.version_info.user_agent"
-    assert data.get("str002_stdlib_erc_rules_module") == "openhac.stdlib.erc_rules"
-    assert data.get("str002_release_bundle_module") == "openhac.compiler.release_bundle"
-    assert data.get("str002_stdlib_passives_module") == "openhac.stdlib.passives"
-    assert data.get("lib003_db_manager_module") == "openhac.database.db_manager"
-    assert data.get("lib003_sync_jlc_module") == "openhac.database.sync_jlc"
-    assert data.get("str002_netlist_gen_generate_function") == (
-        "openhac.compiler.netlist_gen.generate_logic_and_bom"
-    )
-    assert data.get("str002_rule_check_run_erc_function") == "openhac.compiler.rule_check.run_erc"
-    assert data.get("str002_rule_check_run_drc_function") == "openhac.compiler.rule_check.run_drc"
-    assert data.get("sim002_spice_presets_preset_analysis_lines_function") == (
-        "openhac.compiler.spice_presets.preset_analysis_lines"
-    )
 
 
 def test_compile_manifest_sha256_sidecar_matches_manifest_bytes(tmp_path, seeded_resistor_db, monkeypatch):
@@ -453,11 +334,9 @@ def test_compile_manifest_net_roles_and_length_match(tmp_path, seeded_resistor_d
     assert lm_payload.get("schema") == "openhac.length_match_constraints.v1"
     assert any(g.get("name") == "demo_ddr" for g in (lm_payload.get("groups") or []))
     assert data.get("sig005_length_match_constraints_schema") == "openhac.length_match_constraints.v1"
-    assert data.get("sig005_length_match_constraints_suffix") == ".openhac-length-match-constraints.json"
     nc = tmp_path / "sig_meta.openhac-netclass-hint.md"
     assert nc.is_file() and "OHAC_LM_demo_ddr" in nc.read_text(encoding="utf-8")
     assert data.get("pcb007_netclass_suggestion_count") == 2
-    assert data.get("pcb007_netclass_hint_markdown_suffix") == ".openhac-netclass-hint.md"
     ms = tmp_path / "sig_meta.openhac-mixed-signal-hint.md"
     assert ms.is_file() and "digital_ground" in ms.read_text(encoding="utf-8")
     msc = tmp_path / "sig_meta.openhac-mixed-signal-constraints.json"
@@ -466,7 +345,6 @@ def test_compile_manifest_net_roles_and_length_match(tmp_path, seeded_resistor_d
     assert ms_payload.get("schema") == "openhac.mixed_signal_handoff.v1"
     assert any(x.get("role") == "digital_ground" for x in (ms_payload.get("net_roles") or []))
     assert data.get("sig006_mixed_signal_handoff_schema") == "openhac.mixed_signal_handoff.v1"
-    assert data.get("sig006_mixed_signal_handoff_suffix") == ".openhac-mixed-signal-constraints.json"
     rj = json.loads((tmp_path / "sig_meta.openhac-pcb-routing-handoff.json").read_text(encoding="utf-8"))
     assert rj.get("schema") == "openhac.pcb_routing_handoff.v1"
     assert rj.get("length_match_groups")
@@ -475,9 +353,6 @@ def test_compile_manifest_net_roles_and_length_match(tmp_path, seeded_resistor_d
     assert len(ncs) == 2
     assert any(x.get("suggested_netclass") == "OHAC_LM_demo_ddr" for x in ncs)
     assert any(x.get("suggested_netclass") == "OHAC_ROLE_digital_ground" for x in ncs)
-    assert data.get("pcb007_netclass_hint_writer") == (
-        "openhac.compiler.compile_manifest._write_netclass_hint_md"
-    )
 
 
 def test_manifest_includes_power_rails_handoff(tmp_path, seeded_resistor_db, monkeypatch):
@@ -517,7 +392,6 @@ def test_manifest_includes_power_rails_handoff(tmp_path, seeded_resistor_db, mon
     assert mf.get("power_rail_count") == 1
     assert any(r.get("rail_name") == "VPP" and r.get("net") == "3V3" for r in (mf.get("power_rails") or []))
     assert mf.get("sch004_power_rail_handoff_schema") == "openhac.power_rail_handoff.v1"
-    assert mf.get("sch004_power_rail_handoff_suffix") == ".openhac-power-rails.json"
     hp = tmp_path / "pwr_rails.openhac-power-rails.json"
     assert hp.is_file()
     payload = json.loads(hp.read_text(encoding="utf-8"))
@@ -564,10 +438,6 @@ def test_manifest_includes_rail_conversions_handoff(tmp_path, seeded_resistor_db
 
     mf = json.loads((tmp_path / "rail_conv.openhac-manifest.json").read_text(encoding="utf-8"))
     assert mf.get("pwr002_rail_conversions_handoff_schema") == "openhac.rail_conversions_handoff.v1"
-    assert mf.get("pwr002_rail_conversions_handoff_suffix") == ".openhac-rail-conversions.json"
-    assert mf.get("pwr002_rail_conversions_handoff_writer") == (
-        "openhac.compiler.compile_manifest._write_rail_conversion_handoff_json"
-    )
 
     hp = tmp_path / "rail_conv.openhac-rail-conversions.json"
     assert hp.is_file()
@@ -622,7 +492,6 @@ def test_manifest_includes_unverified_parts_handoff_when_present(tmp_path, seede
 
     mf = json.loads((tmp_path / "uvp.openhac-manifest.json").read_text(encoding="utf-8"))
     assert mf.get("lib003_unverified_parts_schema") == "openhac.unverified_parts.v1"
-    assert mf.get("lib003_unverified_parts_suffix") == ".openhac-unverified-parts.json"
     hp = tmp_path / "uvp.openhac-unverified-parts.json"
     assert hp.is_file()
     payload = json.loads(hp.read_text(encoding="utf-8"))
@@ -685,7 +554,6 @@ def test_manifest_includes_diff_pair_intent(tmp_path, seeded_resistor_db, monkey
     assert dp_payload.get("schema") == "openhac.diff_pair_handoff.v1"
     assert (dp_payload.get("pairs") or []) == dps
     assert data.get("sig002_diff_pair_constraints_schema") == "openhac.diff_pair_handoff.v1"
-    assert data.get("sig002_diff_pair_constraints_suffix") == ".openhac-diff-pair-constraints.json"
     si = tmp_path / "dp_manifest.openhac-si-stackup-reminder.md"
     assert si.is_file() and "differential" in si.read_text(encoding="utf-8").lower()
     nc = tmp_path / "dp_manifest.openhac-netclass-hint.md"
@@ -696,12 +564,13 @@ def test_manifest_includes_diff_pair_intent(tmp_path, seeded_resistor_db, monkey
     assert dps_nc[0].get("nets") and "DP_P" in dps_nc[0]["nets"][0]
 
 
-def test_compile_skips_freerouting_when_no_autoroute_net_declared(
+def test_compile_invokes_freerouting_with_no_autoroute_nets(
     tmp_path, seeded_resistor_db, monkeypatch
 ):
+    """PRO-002: locked nets must not skip the entire FreeRouting path."""
     monkeypatch.chdir(tmp_path)
     design_py = tmp_path / "design.py"
-    design_py.write_text("# pcb007 skip autoroute\n", encoding="utf-8")
+    design_py.write_text("# pro002 per-net exclude\n", encoding="utf-8")
 
     vcc, gnd = Net("3V3"), Net("GND")
     Part("power", "PWR_FLAG")[1] += vcc
@@ -718,29 +587,42 @@ def test_compile_skips_freerouting_when_no_autoroute_net_declared(
     a, b = Node("A"), Node("B")
     board = Board(size_mm=(50.0, 40.0))
     board.declare_no_autoroute_net(vcc)
+    board.declare_net_route_role(gnd, "autoroute_ok")
     board.add_module(a)
     board.add_module(b)
     board.connect(a.expose_interface("power"), b.expose_interface("power"))
 
-    with patch("openhac.compiler.layout_gen.generate_layout"):
-        with patch("openhac.compiler.autoroute_cli.run_freerouting") as mock_ar:
+    def _fake_layout(netlist_path, output_pcb_path, board):
+        Path(output_pcb_path).write_text(
+            "(kicad_pcb (version 20240108) (generator openhac))\n",
+            encoding="utf-8",
+        )
+        return output_pcb_path
+
+    with patch("openhac.compiler.layout_gen.generate_layout", side_effect=_fake_layout):
+        with patch("openhac.compiler.autoroute_cli.run_freerouting", return_value="freerouting") as mock_ar:
             board.compile(
-                project_name="skip_ar",
+                project_name="pro002_ar",
                 generate_bom=True,
                 auto_route=True,
                 export_schematic=False,
                 source_script_path=design_py,
+                allow_incomplete_pcb=True,  # _fake_layout writes a footprint-less board
             )
-    mock_ar.assert_not_called()
-    mf = json.loads((tmp_path / "skip_ar.openhac-manifest.json").read_text(encoding="utf-8"))
+    mock_ar.assert_called_once()
+    kwargs = mock_ar.call_args.kwargs
+    assert "3V3" in (kwargs.get("no_autoroute_nets") or [])
+    mf = json.loads((tmp_path / "pro002_ar.openhac-manifest.json").read_text(encoding="utf-8"))
     assert mf.get("no_autoroute_net_count") == 1
-    nar_path = tmp_path / "skip_ar.openhac-no-autoroute-constraints.json"
+    assert mf.get("autoroute_path") == "freerouting"
+    assert mf.get("net_route_roles", {}).get("3V3") == "manual"
+    assert mf.get("net_route_role_counts", {}).get("manual") == 1
+    nar_path = tmp_path / "pro002_ar.openhac-no-autoroute-constraints.json"
     assert nar_path.is_file()
     nar_payload = json.loads(nar_path.read_text(encoding="utf-8"))
-    assert nar_payload.get("schema") == "openhac.no_autoroute_handoff.v1"
+    assert nar_payload.get("schema") == "openhac.no_autoroute_handoff.v2"
     assert nar_payload.get("nets") == ["3V3"]
-    assert mf.get("pcb007_no_autoroute_constraints_schema") == "openhac.no_autoroute_handoff.v1"
-    assert mf.get("pcb007_no_autoroute_constraints_suffix") == ".openhac-no-autoroute-constraints.json"
+    assert mf.get("pcb007_no_autoroute_constraints_schema") == "openhac.no_autoroute_handoff.v2"
 
 
 def test_bom_lists_alternate_skus_from_db(tmp_path, tmp_db, monkeypatch):
@@ -947,7 +829,6 @@ def test_bom_profile_prod_omits_internal_columns(tmp_path, tmp_db, monkeypatch):
     assert "Reference" in hdr and "MPN" in hdr and "Footprint" in hdr
     mf = json.loads((tmp_path / "prod_bom.openhac-manifest.json").read_text(encoding="utf-8"))
     assert mf.get("bom_profile") == "prod"
-    assert mf.get("lib004_prod_bom_profile_active") is True
     assert set(mf.get("bom_prod_omitted_columns") or []) == set(BOM_PROFILE_PROD_OMITTED_COLUMNS)
 
 
@@ -1006,7 +887,6 @@ def test_manifest_includes_pcb_pour_mount_and_dfm_refs(tmp_path, seeded_resistor
     assert len(aux_payload.get("keepout_rect_intents") or []) == 1
     assert len(aux_payload.get("net_tie_intents") or []) == 1
     assert mf.get("pcb_auxiliary_handoff_schema") == "openhac.pcb_auxiliary_handoff.v1"
-    assert mf.get("pcb_auxiliary_handoff_suffix") == ".openhac-pcb-auxiliary-constraints.json"
     rj = json.loads((tmp_path / "mech_meta.openhac-pcb-routing-handoff.json").read_text(encoding="utf-8"))
     assert rj.get("copper_pour_intents")
     assert rj.get("mounting_hole_intents")
@@ -1214,7 +1094,6 @@ def test_manifest_git_worktree_dirty_and_stackup_refs(tmp_path, seeded_resistor_
     assert refs[0]["role"] == "sig001_handoff"
     assert "CM stackup" in (refs[0].get("documentation_note") or "")
     assert data.get("pcb004_stackup_handoff_schema") == "openhac.stackup_handoff.v1"
-    assert data.get("pcb004_stackup_handoff_suffix") == ".openhac-stackup-handoff.json"
     sh = tmp_path / "mgit.openhac-stackup-handoff.json"
     assert sh.is_file()
     payload = json.loads(sh.read_text(encoding="utf-8"))

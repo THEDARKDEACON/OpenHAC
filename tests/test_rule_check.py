@@ -3,7 +3,6 @@
 import logging
 
 import pytest
-from unittest.mock import patch, MagicMock
 
 try:
     from builtins import BaseExceptionGroup
@@ -256,7 +255,7 @@ class TestERCExceptions:
 
 
 # ---------------------------------------------------------------------------
-# IPC-2152 trace width (stub → should become real)
+# Trace width from current (IPC-2221; true IPC-2152 is L4-STD-003)
 # ---------------------------------------------------------------------------
 
 
@@ -393,7 +392,7 @@ class TestDRC:
         mod = Module("heavy")
         mod.max_current_draw_ma = 1000  # ~0.3mm IPC @ 1oz / 10°C — exceeds 0.15mm default
         board.add_module(mod)
-        with pytest.raises(DRCViolationError, match="IPC-2152"):
+        with pytest.raises(DRCViolationError, match="IPC-2221"):
             run_drc(board)
 
     def test_board_min_trace_width_overrides_default(self):
@@ -3122,6 +3121,7 @@ class TestREL003MinTestPoints:
         dm.insert_component(
             {
                 "generic_name": "TP_Mech_1mm",
+                "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
                 "kicad_symbol": "Device:TestPoint",
                 "kicad_footprint": "TestPoint:TestPoint_Pad_D1.0mm",
                 "manufacturer": "",
@@ -3157,6 +3157,7 @@ class TestREL003MinTestPoints:
         dm.insert_component(
             {
                 "generic_name": "TP_Mech_1mm",
+                "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
                 "kicad_symbol": "Device:TestPoint",
                 "kicad_footprint": "TestPoint:TestPoint_Pad_D1.0mm",
                 "manufacturer": "",
@@ -3192,6 +3193,7 @@ class TestREL003MinTestPoints:
         dm.insert_component(
             {
                 "generic_name": "TP_Mech_1mm",
+                "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
                 "kicad_symbol": "Device:TestPoint",
                 "kicad_footprint": "TestPoint:TestPoint_Pad_D1.0mm",
                 "manufacturer": "",
@@ -3241,6 +3243,7 @@ class TestREL003MinTestPoints:
         dm.insert_component(
             {
                 "generic_name": "TP_Mech_1mm",
+                "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
                 "kicad_symbol": "Device:TestPoint",
                 "kicad_footprint": "TestPoint:TestPoint_Pad_D1.0mm",
                 "manufacturer": "",
@@ -3280,6 +3283,7 @@ class TestREL003MinTestPoints:
         dm.insert_component(
             {
                 "generic_name": "TP_Mech_1mm",
+                "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
                 "kicad_symbol": "Device:TestPoint",
                 "kicad_footprint": "TestPoint:TestPoint_Pad_D1.0mm",
                 "manufacturer": "",

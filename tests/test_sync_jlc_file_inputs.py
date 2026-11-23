@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
 
 from openhac.database.sync_jlc import _load_skus_file, _normalize_jlc_sku, seed_from_file
 

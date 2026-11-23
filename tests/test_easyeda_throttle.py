@@ -46,6 +46,7 @@ def test_no_network_skips_easyeda(monkeypatch):
 
 
 def test_circuit_opens_after_repeated_403(monkeypatch):
+    monkeypatch.delenv("OPENHAC_NO_NETWORK", raising=False)  # network layer is mocked below
     monkeypatch.setenv("OPENHAC_EASYEDA_MIN_INTERVAL_S", "0")
     monkeypatch.setenv("OPENHAC_EASYEDA_MAX_CONSECUTIVE_FAILS", "2")
 

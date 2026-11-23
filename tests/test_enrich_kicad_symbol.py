@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 
 from openhac.database.db_manager import DatabaseManager
 from openhac.database.enrich import enrich_component_in_db

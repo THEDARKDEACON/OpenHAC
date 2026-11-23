@@ -7,13 +7,9 @@ import pytest
 from dataclasses import FrozenInstanceError
 
 from openhac import (
-    BusNode,
     CircuitIR,
     ComponentNode,
-    ConstraintNode,
     DesignContext,
-    DigitalDomain,
-    ModuleNode,
     NetNode,
     PinNode,
     PowerDomain,
@@ -202,7 +198,7 @@ class TestDecoupledBackends:
 
             with tempfile.TemporaryDirectory() as tmpdir:
                 json_path = Path(tmpdir) / "design_ir.json"
-                cir = export_circuit_ir(circuit=ctx.circuit, output_path=json_path)
+                export_circuit_ir(circuit=ctx.circuit, output_path=json_path)
 
                 assert json_path.exists()
                 raw_json = json.loads(json_path.read_text())

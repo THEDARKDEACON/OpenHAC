@@ -6,7 +6,6 @@ import tempfile
 import pytest
 
 from openhac.core.kicad_version import (
-    KiCadVersion,
     detect_kicad_version,
     parse_kicad_version_str,
     resolve_target_kicad_version,
@@ -144,7 +143,7 @@ def test_schematic_emission_target_version():
 
 def test_pcb_io_sexp_plugin_resolves_on_kicad10():
     """KiCad 10 renamed PluginFind → FindPlugin; OpenHaC must resolve either."""
-    import pcbnew
+    pcbnew = pytest.importorskip("pcbnew")  # KiCad Python bindings: layout CI jobs only
 
     from openhac.compiler.pcb_placement import _get_kicad_sexp_plugin
 
@@ -181,12 +180,13 @@ def test_cea_farm_controller_builds():
     assert len(b._get_all_modules()) >= 40
 
 
-def test_board_compile_target_kicad_kwarg():
+def test_board_compile_target_kicad_kwarg(tmp_path):
     """Verify that Board.compile(target_kicad=...) overrides the default target version."""
     b = Board((50, 50))
     # Initially defaults to detected or 8
     b.compile(
         project_name="test_target_kwarg",
+        output_dir=str(tmp_path),  # previously wrote artifacts into the repo root
         export_schematic=False,
         auto_route=False,
         target_kicad=7,

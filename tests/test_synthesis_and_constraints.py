@@ -5,21 +5,18 @@ KiCad 8/9 Custom DRC Rules, and FPGA Co-Design Exporter.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 import pytest
 
 from openhac.compiler.elaborator import elaborate
 from openhac.compiler.fpga_exporter import (
     PinMapping,
-    VerilogPort,
     export_fpga_bundle,
     export_gowin_cst,
     export_lattice_pdc,
     export_quartus_qsf,
     export_vivado_xdc,
     parse_verilog_ports,
-    resolve_fpga_pin_mappings,
 )
 from openhac.compiler.kicad_rules import (
     export_circuit_dru,
@@ -48,7 +45,6 @@ from openhac.core.board import Board
 from openhac.core.circuit import Circuit, DesignContext
 from openhac.core.constraints import (
     ClearanceConstraint,
-    Constraint,
     DifferentialPairConstraint,
     KeepoutConstraint,
     LengthMatchConstraint,
@@ -129,7 +125,7 @@ class TestDividerSolver:
             solve_e_series_divider(vin=12.0, vout=3.14159, series="E6", target_tolerance_pct=0.01)
 
     def test_voltage_divider_module(self):
-        with DesignContext() as ctx:
+        with DesignContext():
             vdm = VoltageDividerModule(vin=5.0, vout=3.3, name="SensDiv")
             assert vdm.r1.refdes == "R1"
             assert vdm.r2.refdes == "R2"
@@ -163,7 +159,7 @@ class TestFilterSolvers:
         assert pytest.approx(sol.fc_actual, rel=0.1) == fc_target
 
     def test_rc_lowpass_module(self):
-        with DesignContext() as ctx:
+        with DesignContext():
             rc = RCLowPassFilterModule(fc=5000.0, name="AudioLPF")
             assert rc.r.refdes == "R1"
             assert rc.c.refdes == "C1"
@@ -176,7 +172,7 @@ class TestFilterSolvers:
         sol = solve_lc_resonance(f0=f0_target, series_l="E12", series_c="E12")
         assert isinstance(sol, LCSolution)
         assert pytest.approx(sol.f0_actual, rel=0.15) == f0_target
-        assert sol.characteristic_impedance_z0 > 0
+        assert sol.filter_characteristic_impedance > 0
 
 
 # =========================================================================

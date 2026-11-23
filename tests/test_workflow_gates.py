@@ -235,7 +235,6 @@ def test_pwr010_rail_overdraw():
     board = Board(size_mm=(20, 20), compile_goal="handoff", strict=False, strict_kicad=False)
     board.add_module(Load())
     board.declare_rail("3V3", voltage_v=3.3, max_amp=0.1)
-    from openhac.compiler.rule_check import _run_power_tree
 
     with pytest.raises(ERCPowerBudgetError, match="PWR-010"):
         _run_power_tree(board)
@@ -414,7 +413,6 @@ def test_tst001_declared_missing(monkeypatch):
     from openhac.core.board import Board
     from openhac.core.base import Module
     from openhac.core.net import Net
-    from openhac.compiler.rule_check import DRCViolationError
 
     reset_default_circuit()
     vcc, gnd = Net("3V3"), Net("GND")

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import warnings
 
 import pytest
@@ -11,6 +10,7 @@ from openhac.core.base import Component, PartDatabaseWriteError
 
 
 def test_parametric_search_db_write_failure_warns_non_strict(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENHAC_NO_NETWORK", raising=False)  # network layer is mocked below
     db = DatabaseManager(db_path=str(tmp_path / "t.db"))
 
     monkeypatch.delenv("OPENHAC_COMPILE_GOAL", raising=False)
@@ -34,6 +34,7 @@ def test_parametric_search_db_write_failure_warns_non_strict(monkeypatch, tmp_pa
 
 
 def test_parametric_search_db_write_failure_raises_in_strict(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENHAC_NO_NETWORK", raising=False)  # network layer is mocked below
     db = DatabaseManager(db_path=str(tmp_path / "t.db"))
     monkeypatch.setenv("OPENHAC_COMPILE_GOAL", "fabrication")
     monkeypatch.setenv("OPENHAC_ALLOW_NETWORK", "1")

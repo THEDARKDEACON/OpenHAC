@@ -162,7 +162,7 @@ def test_stub_wires_are_not_degenerate(tmp_path, monkeypatch):
         assert _seg_len(w) >= 1.0
 
 
-def test_parent_sheet_pins_on_grid_and_shared_net_spine(tmp_path, monkeypatch):
+def test_parent_sheet_pins_on_grid_and_joined_safely(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENHAC_SCHEMATIC_MULTI_SHEET", "1")
     monkeypatch.setenv("OPENHAC_SCHEMATIC_STUB_ONLY", "1")
     shared = Net("N1")
@@ -204,9 +204,19 @@ def test_parent_sheet_pins_on_grid_and_shared_net_spine(tmp_path, monkeypatch):
         )
     for w in ir.root_wires:
         assert _seg_len(w) >= 1.0
-    for sh in ir.sheets:
-        for hp in sh.pins:
-            assert hp.rot == 180
+    n1 = [w for w in ir.root_wires if w.net == "N1"]
+    assert n1
+    # Joined either by one direct wire between facing pins, or by a label on each pin's stub.
+    direct = len(n1) == 1 and {(n1[0].x1, n1[0].y1), (n1[0].x2, n1[0].y2)} == set(pin_pts)
+    labels = [lb for lb in ir.root_labels if lb.name == "N1"]
+    assert direct or len(labels) == 2
+    for lb in labels:
+        assert any((abs(w.x2 - lb.x) < 0.05 and abs(w.y2 - lb.y) < 0.05) for w in n1)
+    # No two root wires of different nets overlap (KiCad would join them).
+    for i, a in enumerate(ir.root_wires):
+        for b in ir.root_wires[i + 1:]:
+            if a.net != b.net and abs(a.y1 - a.y2) < 1e-6 and abs(b.y1 - b.y2) < 1e-6 and abs(a.y1 - b.y1) < 1e-6:
+                assert max(min(a.x1, a.x2), min(b.x1, b.x2)) >= min(max(a.x1, a.x2), max(b.x1, b.x2))
 
 
 def test_child_sheet_geometry_is_local(tmp_path, monkeypatch):
@@ -237,11 +247,15 @@ def test_child_sheet_geometry_is_local(tmp_path, monkeypatch):
     parts, nets = collect_parts_and_nets(b)
     ir = build_ir(parts, nets, b)
     assert ir.child_sheets
+    from openhac.schematic.layout import _ISO_PAPER_MM
+
     for child in ir.child_sheets.values():
+        # Own page coordinates (not the parent's packed layout), inside that page's frame.
+        w, h = next((pw, ph) for name, pw, ph in _ISO_PAPER_MM if name == child.paper)
         xs = [inst.x for inst in child.instances]
         ys = [inst.y for inst in child.instances]
-        assert xs and min(xs) < 80.0
-        assert ys and min(ys) < 80.0
+        assert xs and 10.0 < min(xs) and max(xs) < w - 10.0
+        assert ys and 10.0 < min(ys) and max(ys) < h - 42.0
     assert not any(hp.name == "3V3" for sh in ir.sheets for hp in sh.pins)
     assert any(hp.name == "N1" for sh in ir.sheets for hp in sh.pins)
 
@@ -295,10 +309,14 @@ def test_nc_extra_library_pins_follow_name_ownership(monkeypatch):
 
 
 def test_stubs_follow_pin_rotation_not_long_axis():
-    """Top-of-body right pins must stub right, not vertically down the pin column."""
+    """Top-of-body right pins must stub right, not vertically down the pin column.
+
+    A right-side pin has KiCad angle 180 (it points from its connection point toward the
+    body on its left); the stub goes the other way, outward.
+    """
     ir = SchematicIR()
-    ir.pin_rot[("U1", "1")] = 0.0
-    ir.pin_rot[("U1", "2")] = 0.0
+    ir.pin_rot[("U1", "1")] = 180.0
+    ir.pin_rot[("U1", "2")] = 180.0
     _add_stub_label(
         ir, sheet="M", ref="U1", wx=15.24, wy=0.0, ox=0.0, oy=40.0,
         name="TX", pin_num_s="1",
@@ -548,3 +566,21 @@ def test_sso023_decoupling_wires_to_ic(tmp_path, monkeypatch):
     ir = build_ir(parts, nets, b)
     power_wires = [w for w in ir.wires if w.net in ("3V3", "GND")]
     assert power_wires, "expected decoupling wire(s) on 3V3 and/or GND"
+
+
+def test_right_edge_sheet_pin_is_written_with_angle_zero(tmp_path):
+    """Angle 0 is a real value: it was turned into 180 and KiCad moved the pin to the left edge."""
+    import io
+
+    from openhac.schematic.emit_kicad import _write_sheet_body
+    from openhac.schematic.ir import HierPin, SchematicIR, SheetBox
+
+    ir = SchematicIR()
+    ir.sheets.append(SheetBox("A", "x.A.kicad_sch", "00000000-0000-0000-0000-000000000001", 50.8, 50.8, 50.8, 25.4,
+                              pins=[HierPin("OUT", "output", 101.6, 60.96, rot=0),
+                                    HierPin("IN", "input", 50.8, 60.96, rot=180)]))
+    buf = io.StringIO()
+    _write_sheet_body(buf, ir, file_uuid="00000000-0000-0000-0000-000000000000", extra_power="")
+    text = buf.getvalue()
+    assert '(pin "OUT" output (at 101.6 60.96 0)' in text
+    assert '(pin "IN" input (at 50.8 60.96 180)' in text

@@ -193,3 +193,51 @@ def test_unrelated_modules_are_not_clustered_by_name():
     board.add_module(core)
     board.add_module(other)
     assert discover_cluster_pairs(board) == []
+
+
+def test_affinity_snaps_connector_to_top_edge(monkeypatch):
+    """PRO-030: connector modules sit on the declared edge after first affinity pass."""
+    monkeypatch.setenv("OPENHAC_MODULE_CLEARANCE_MM", "2")
+    monkeypatch.setenv("OPENHAC_AUTO_BOARD_MIN_EDGE_MARGIN_MM", "4")
+    b = Board(size_mm=(100, 80))
+    hub = Module("MCU")
+    conn = Module("USB_Header")
+    hub.width = hub.height = 20
+    conn.width, conn.height = 12, 8
+    b.modules = [hub, conn]
+    b.all_modules = [hub, conn]
+    b.constraints = []
+    b.constrain_edge(conn, "TOP")
+    assert apply_affinity_floorplan(b)
+    assert float(conn.placed_y) <= 4.0 + 1e-6
+
+
+def test_affinity_pushes_modules_out_of_keepout(monkeypatch):
+    """PRO-031: keepout rects are obstacles during affinity floorplan."""
+    from openhac.compiler.placement_engine import _push_out_of_keepouts
+
+    monkeypatch.setenv("OPENHAC_MODULE_CLEARANCE_MM", "2")
+    b = Board(size_mm=(80, 80))
+    a = Module("A")
+    a.width = a.height = 10
+    a.placed_x, a.placed_y = 20.0, 20.0
+    b.modules = [a]
+    b.all_modules = [a]
+    b.declare_keepout_rect(15.0, 15.0, 20.0, 20.0)
+    assert _push_out_of_keepouts(b, [a], gap=2.0) >= 1
+    ax, ay = float(a.placed_x), float(a.placed_y)
+    # Module AABB must not overlap keepout [15,15]–[35,35].
+    assert ax + 10 <= 15.0 + 1e-6 or 35.0 <= ax + 1e-6 or ay + 10 <= 15.0 + 1e-6 or 35.0 <= ay + 1e-6
+
+
+def test_crystal_suffix_clusters_to_parent():
+    """PRO-032: *Crystal satellites cluster like *LocalCaps."""
+    board = Board(size_mm=(80, 80))
+    ic = Module("Esp32S3Module")
+    xtal = Module("EspCrystal")
+    ic.width = ic.height = 20
+    xtal.width = xtal.height = 8
+    board.add_module(ic)
+    board.add_module(xtal)
+    pairs = discover_cluster_pairs(board)
+    assert any(p[0] is ic and p[1] is xtal for p in pairs)

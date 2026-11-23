@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import zipfile
-from pathlib import Path
 
 from openhac.compiler.release_bundle import zip_project_outputs
 

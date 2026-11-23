@@ -14,6 +14,23 @@ from openhac.database.api_fallback import (
 from openhac.database.lookup_meta import LOOKUP_CONFIDENCE_KEY, CONFIDENCE_HIGH, CONFIDENCE_LOW
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_network_env(monkeypatch):
+    """T-003: clear .env-derived network flags so mocks stay hermetic."""
+    for key in (
+        "OPENHAC_ALLOW_NETWORK",
+        "OPENHAC_NO_NETWORK",
+        "OPENHAC_NETWORK",
+        "DIGIKEY_CLIENT_ID",
+        "DIGIKEY_CLIENT_SECRET",
+        "MOUSER_API_KEY",
+        "NEXAR_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    # Allow the mocked urllib path; production offline gate is tested elsewhere.
+    monkeypatch.setenv("OPENHAC_ALLOW_NETWORK", "1")
+
+
 class TestFootprintResolution:
 
     def test_resistor_0805(self):
@@ -25,14 +42,13 @@ class TestFootprintResolution:
     def test_sot223(self):
         assert _resolve_footprint("voltage_regulators", "SOT-223") == "Package_TO_SOT_SMD:SOT-223-3_TabPin2"
 
-    def test_unknown_falls_back_to_generic(self):
-        fp = _resolve_footprint("resistors", "3216")
-        # Unknown package falls back to generic Package_TO_SOT_SMD
-        assert "3216" in fp
+    def test_unknown_package_is_not_guessed(self):
+        # Used to return "Package_TO_SOT_SMD:3216" (a footprint that does not exist).
+        assert _resolve_footprint("resistors", "WEIRD-PKG") == ""
 
-    def test_empty_package_fallback(self):
-        fp = _resolve_footprint("resistors", "")
-        assert fp == "Package_TO_SOT_SMD:SOT-23"
+    def test_empty_package_is_not_guessed(self):
+        # Used to return SOT-23 for anything without a package.
+        assert _resolve_footprint("resistors", "") == ""
 
 
 class TestCategoryInference:

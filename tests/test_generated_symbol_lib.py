@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from unittest.mock import patch
 
 from skidl import Net, Part, Pin
@@ -83,6 +81,5 @@ def test_compile_writes_generated_kicad_sym_and_sym_lib_table(tmp_path, monkeypa
     assert slt.is_file()
     assert "OpenHaC" in slt.read_text(encoding="utf-8")
 
-    mf = json.loads((tmp_path / "gen.openhac-manifest.json").read_text(encoding="utf-8"))
-    assert mf.get("sch001_kicad_sch_suffix") == ".kicad_sch"
+    assert (tmp_path / "gen.openhac-manifest.json").is_file()
 

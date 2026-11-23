@@ -82,6 +82,7 @@ def test_freerouting_argv_is_not_bash(tmp_path, monkeypatch):
     assert jar[0] == "java"
     assert "-jar" in jar
     assert "--gui.enabled=false" in jar
+    assert jar.index("-Djava.awt.headless=true") < jar.index("-jar")  # JVM option, before the jar
     assert any(str(a).startswith("--router.max_passes=") for a in jar)
     assert any(str(a).startswith("--user_data_path=") for a in jar)
     assert "bash" not in jar
@@ -102,9 +103,16 @@ def test_invent_pin_warns_in_handoff(monkeypatch):
     monkeypatch.delenv("OPENHAC_STRICT_PINOUT", raising=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        pins = get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "WEIRD-PKG"})
-    assert any(str(p.name).startswith("Pin_") for p in pins)
+        pins = get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "SOIC-8"})
+    assert len(pins) == 8 and all(str(p.name).startswith("Pin_") for p in pins)
     assert any("FAB-001" in str(w.message) and "invented" in str(w.message).lower() for w in caught)
+
+
+def test_unknown_pin_count_is_refused_not_guessed(monkeypatch):
+    """A package that does not state its pin count gets no invented pins (used to default to 8)."""
+    monkeypatch.setenv("OPENHAC_COMPILE_GOAL", "handoff")
+    with pytest.raises(OpenHaCError, match="does not state a pin count"):
+        get_pins_from_data({"generic_name": "UNKNOWN_IC", "package": "WEIRD-PKG"})
 
 
 def test_invent_pin_strict_handoff_refuses(monkeypatch):
