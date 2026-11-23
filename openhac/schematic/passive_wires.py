@@ -83,9 +83,66 @@ def _on_segment(px: float, py: float, ax: float, ay: float, bx: float, by: float
     return False
 
 
-def _through_hits(ir: SchematicIR, ax: float, ay: float, bx: float, by: float) -> bool:
+def segment_crosses_body(ir: SchematicIR, ax: float, ay: float, bx: float, by: float, *, sheet: str | None = None) -> bool:
+    """True when an axis-aligned segment enters a symbol body's interior on *sheet*.
+
+    Bodies are shrunk slightly so a wire may end on a pin at the body's edge. *sheet* only
+    filters in multi-sheet mode; on a single page every module's symbols are obstacles.
+    """
+    eps = 0.3
+    if not getattr(ir, "multi_sheet", False):
+        sheet = None
+    x0, x1 = min(ax, bx), max(ax, bx)
+    y0, y1 = min(ay, by), max(ay, by)
+    for sh, (bx0, by0, bx1, by1) in getattr(ir, "body_boxes", {}).values():
+        if sheet is not None and sh != sheet:
+            continue
+        if x1 > bx0 + eps and x0 < bx1 - eps and y1 > by0 + eps and y0 < by1 - eps:
+            return True
+    return False
+
+
+def _through_hits(ir: SchematicIR, ax: float, ay: float, bx: float, by: float, sheet: str | None = None) -> bool:
     for xy in ir.pin_xy.values():
         if _on_segment(xy[0], xy[1], ax, ay, bx, by):
+            return True
+    return segment_crosses_body(ir, ax, ay, bx, by, sheet=sheet)
+
+
+def _lands_on_pin(ir: SchematicIR, x: float, y: float) -> bool:
+    return any(abs(px - x) < 0.05 and abs(py - y) < 0.05 for px, py in ir.pin_xy.values())
+
+
+def _joins_other_net(ir: SchematicIR, x1: float, y1: float, x2: float, y2: float, net: str, sheet: str | None) -> bool:
+    """True when a new segment would electrically touch another net's drawing.
+
+    KiCad connects collinear overlapping wires, a wire end on another wire, and a wire over a
+    label or power-symbol pin. The router used to check pins and symbol bodies only, so two
+    resistor leads routed along one line shorted (a crystal's XT1 and XT2 through its 1 MOhm).
+    """
+    eps = 0.01
+    multi = getattr(ir, "multi_sheet", False)
+    lo_x, hi_x = min(x1, x2), max(x1, x2)
+    lo_y, hi_y = min(y1, y2), max(y1, y2)
+
+    def on_new(px: float, py: float) -> bool:
+        return lo_x - eps <= px <= hi_x + eps and lo_y - eps <= py <= hi_y + eps and (
+            (abs(y1 - y2) < eps and abs(py - y1) < eps) or (abs(x1 - x2) < eps and abs(px - x1) < eps))
+
+    def on_seg(px: float, py: float, w) -> bool:
+        return (min(w.x1, w.x2) - eps <= px <= max(w.x1, w.x2) + eps and min(w.y1, w.y2) - eps <= py <= max(w.y1, w.y2) + eps
+                and ((abs(w.y1 - w.y2) < eps and abs(py - w.y1) < eps) or (abs(w.x1 - w.x2) < eps and abs(px - w.x1) < eps)))
+
+    for w in ir.wires:
+        if not w.net or w.net == net or (multi and sheet is not None and w.sheet != sheet):
+            continue
+        if on_new(w.x1, w.y1) or on_new(w.x2, w.y2) or on_seg(x1, y1, w) or on_seg(x2, y2, w):
+            return True
+    for lb in ir.labels:
+        if lb.name != net and (not multi or sheet is None or lb.sheet == sheet) and on_new(lb.x, lb.y):
+            return True
+    for pp in ir.power_ports:
+        if pp.net != net and (not multi or sheet is None or pp.sheet == sheet) and on_new(pp.x, pp.y):
             return True
     return False
 
@@ -106,12 +163,16 @@ def _add_ortho_wire(
         return False
 
     def _try_path(*pts: tuple[float, float]) -> bool:
+        # A bend must not sit on some other pin: that silently joins its net (seen as a
+        # U-route whose corner landed on the far pin of the same resistor).
+        if any(_lands_on_pin(ir, x, y) for x, y in pts[1:-1]):
+            return False
         for i in range(len(pts) - 1):
             x1, y1 = pts[i]
             x2, y2 = pts[i + 1]
             if abs(x1 - x2) < 0.01 and abs(y1 - y2) < 0.01:
                 continue
-            if _through_hits(ir, x1, y1, x2, y2):
+            if _through_hits(ir, x1, y1, x2, y2, sheet) or _joins_other_net(ir, x1, y1, x2, y2, net, sheet):
                 return False
         for i in range(len(pts) - 1):
             x1, y1 = pts[i]
@@ -161,8 +222,10 @@ def _remove_stub_label_at(
     wx: float,
     wy: float,
     eps: float = 3.0,
+    protect_ids: set[int] | None = None,
 ) -> None:
     """Drop local label (+ short stub wire) owned by ref near this pin for ``net``."""
+    protect_ids = protect_ids or set()
     keep_labels: list[NetLabel] = []
     removed_pts: list[tuple[float, float]] = []
     for lb in ir.labels:
@@ -179,6 +242,9 @@ def _remove_stub_label_at(
 
     keep_wires: list[WireSeg] = []
     for w in ir.wires:
+        if id(w) in protect_ids:
+            keep_wires.append(w)
+            continue
         if w.net != net:
             keep_wires.append(w)
             continue
@@ -299,20 +365,38 @@ def apply_passive_local_wires(ir: SchematicIR, nets: list) -> int:
             if _pins_already_wired(ir, nn, xy, qxy):
                 continue
             sh = sheet_field(p.part)
+            # Snapshot wire ids so stub cleanup cannot delete the new path.
+            # Dogleg horizontals reuse the old stub endpoint; removing stubs
+            # after the add used to drop pin↔spine segments (SCH-001 / T-001).
+            before_ids = {id(w) for w in ir.wires}
             if not _add_ortho_wire(ir, xy[0], xy[1], qxy[0], qxy[1], sheet=sh, net=nn):
                 continue
-            _remove_stub_label_at(ir, ref=part_ref(p.part), net=nn, wx=xy[0], wy=xy[1])
-            # Fanout-2: wire alone is enough — drop mate stub/label too.
-            # Fanout≥3: keep IC labels (SSO-022); only clear other passives.
+            protect = {id(w) for w in ir.wires if id(w) not in before_ids}
+            _remove_stub_label_at(
+                ir, ref=part_ref(p.part), net=nn, wx=xy[0], wy=xy[1], protect_ids=protect
+            )
             if two_pin or _is_passive_part(q.part):
-                _remove_stub_label_at(ir, ref=part_ref(q.part), net=nn, wx=qxy[0], wy=qxy[1])
+                _remove_stub_label_at(
+                    ir,
+                    ref=part_ref(q.part),
+                    net=nn,
+                    wx=qxy[0],
+                    wy=qxy[1],
+                    protect_ids=protect,
+                )
             added += 1
     return added
 
 
 def apply_decoupling_wires(ir: SchematicIR, nets: list, parts: list) -> int:
-    """Wire nearby decoupling C (rail↔GND) toward an IC that shares both nets."""
-    if not passive_wires_enabled():
+    """Wire nearby decoupling C (rail↔GND) toward an IC that shares both nets.
+
+    Structured placement draws decoupling capacitors as a row beside their IC with rail and
+    GND symbols, so it needs no wires (they would run around the IC to its supply pins).
+    """
+    from openhac.schematic.place import schematic_place_mode
+
+    if not passive_wires_enabled() or schematic_place_mode() == "structured":
         return 0
     max_mm = _max_local_mm()
     net_by_name: dict[str, Any] = {}

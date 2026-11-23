@@ -8,12 +8,11 @@ and CircuitIR interface bindings.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from openhac.ir.circuit_ir import CircuitIR
 from openhac.schematic.emit_kicad import generate_schematic
-from openhac.schematic.ir import HierPin, SchematicIR, SheetBox
+from openhac.schematic.ir import SchematicIR
 
 logger = logging.getLogger("openhac.schematic.hierarchical")
 

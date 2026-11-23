@@ -18,7 +18,6 @@ from openhac.schematic.util import (
     net_openhac_type,
     part_ref,
     part_rotation_deg,
-    pin_num,
     snap,
 )
 
@@ -32,11 +31,13 @@ _GRID_MM = 1.27
 
 
 def schematic_place_mode() -> str:
-    """``affinity`` (default) or ``columns`` (legacy escape, SSO-035)."""
-    raw = (os.environ.get("OPENHAC_SCHEMATIC_PLACE") or "affinity").strip().lower()
+    """``structured`` (default, SSO-040), ``affinity`` or ``columns`` (legacy escapes)."""
+    raw = (os.environ.get("OPENHAC_SCHEMATIC_PLACE") or "structured").strip().lower()
     if raw in ("columns", "column", "legacy"):
         return "columns"
-    return "affinity"
+    if raw == "affinity":
+        return "affinity"
+    return "structured"
 
 
 def _flow_from_tag(tag: str) -> int | None:
@@ -383,11 +384,16 @@ def place_affinity(parts, resolver, board=None, overlay=None) -> tuple[dict, dic
     return positions, rotations
 
 
-def assign_positions(parts, resolver, board=None, overlay=None) -> tuple[dict, dict]:
+def assign_positions(parts, resolver, board=None, overlay=None, *, multi_sheet: bool = False) -> tuple[dict, dict]:
     """SSO-032 dispatcher: affinity (default) or columns escape."""
-    if schematic_place_mode() == "columns":
+    mode = schematic_place_mode()
+    if mode == "columns":
         return place_columns(parts, resolver, board, overlay=overlay)
-    return place_affinity(parts, resolver, board, overlay=overlay)
+    if mode == "affinity":
+        return place_affinity(parts, resolver, board, overlay=overlay)
+    from openhac.schematic.structured import place_structured
+
+    return place_structured(parts, resolver, board, overlay=overlay, multi_sheet=multi_sheet)
 
 
 def instance_bboxes_outside_paper(

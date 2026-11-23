@@ -23,6 +23,9 @@ class SymbolInstance:
     datasheet: str = ""
     mpn: str = ""
     manufacturer: str = ""
+    #: (x, y, justify) for the Reference / Value fields; None = legacy fixed offsets.
+    ref_at: tuple | None = None
+    value_at: tuple | None = None
 
 
 @dataclass
@@ -62,6 +65,7 @@ class NetLabel:
     sheet: str = ""
     owner_ref: str = ""
     shape: str = "passive"  # input | output | bidirectional | tri_state | passive
+    rot: int = 0  # text runs away from the pin: 0 right, 180 left, 90 up, 270 down
 
 
 @dataclass
@@ -74,10 +78,23 @@ class PowerPort:
     is_gnd: bool = False
     is_pwr_flag: bool = False
     sheet: str = ""
+    #: Symbol rotation so the power symbol points away from the part (sheet direction).
+    rot: int = 0
+    #: Direction the symbol points on the sheet (dx, dy), for value-text placement.
+    direction: tuple = (0, -1)
 
 
 @dataclass
 class NoConnect:
+    x: float
+    y: float
+    sheet: str = ""
+
+
+@dataclass
+class Junction:
+    """Dot where three or more wires / pins meet (a wire teeing onto a capacitor pin)."""
+
     x: float
     y: float
     sheet: str = ""
@@ -117,6 +134,7 @@ class SchematicIR:
     labels: list[NetLabel] = field(default_factory=list)
     power_ports: list[PowerPort] = field(default_factory=list)
     no_connects: list[NoConnect] = field(default_factory=list)
+    junctions: list[Junction] = field(default_factory=list)
     sheets: list[SheetBox] = field(default_factory=list)
     embedded_lib_symbols: str = ""
     generated_sym_path: str | None = None
@@ -124,6 +142,9 @@ class SchematicIR:
     # pin world coords: (ref, pin_num) -> (x, y); KiCad pin rotation (0=right, 90=up, …)
     pin_xy: dict[tuple[str, str], tuple[float, float]] = field(default_factory=dict)
     pin_rot: dict[tuple[str, str], float] = field(default_factory=dict)
+    # Symbol body extents in sheet coords: ref -> (sheet, (x0, y0, x1, y1)); wires must not cross them.
+    body_boxes: dict[str, tuple[str, tuple[float, float, float, float]]] = field(default_factory=dict)
+    multi_sheet: bool = False  # one page per module; otherwise every module shares the root page
     child_sheets: dict[str, "SchematicIR"] = field(default_factory=dict)
     # Parent-sheet only (hierarchical pin stubs / global labels).
     root_wires: list[WireSeg] = field(default_factory=list)

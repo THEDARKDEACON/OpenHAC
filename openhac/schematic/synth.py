@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pathlib import Path
 
 from openhac.schematic.resolve import schematic_symbol_lib_key

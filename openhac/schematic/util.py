@@ -188,6 +188,12 @@ def sheet_field(part) -> str:
     return module_field(part)
 
 
+def artwork_role_field(part) -> str:
+    """PRO-020: ``hand`` | ``auto`` | empty (default auto)."""
+    v = part_fields(part).get("OpenHaC_ArtworkRole")
+    return str(v).strip().lower() if v else ""
+
+
 def part_rotation_deg(part) -> float:
     fields = part_fields(part)
     raw = fields.get("OpenHaC_Rotation_Deg")

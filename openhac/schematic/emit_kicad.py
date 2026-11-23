@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -67,7 +69,13 @@ def _power_symbol_pin_offset(lib_id: str) -> tuple[float, float]:
     return float(rec[0]), float(rec[1])
 
 
-def _title_block(f, title: str, rev: str, company: str = "") -> None:
+def _title_block(
+    f,
+    title: str,
+    rev: str,
+    company: str = "",
+    comments: list[str] | None = None,
+) -> None:
     if truthy_env("OPENHAC_DETERMINISTIC") or truthy_env("OPENHAC_DETERMINISTIC_SCHEMATIC"):
         date_str = "1970-01-01"
     else:
@@ -77,6 +85,9 @@ def _title_block(f, title: str, rev: str, company: str = "") -> None:
     f.write(f'    (date "{date_str}")\n')
     f.write(f'    (rev "{kicad_string_escape(rev)}")\n')
     f.write(f'    (company "{kicad_string_escape(company)}")\n')
+    # DOC-002: engineering notes (Ta, rails, assumptions) in title-block comments.
+    for i, c in enumerate(comments or [], start=1):
+        f.write(f'    (comment {i} "{kicad_string_escape(str(c))}")\n')
     f.write("  )\n")
 
 
@@ -109,6 +120,23 @@ def _emit_kicad9_instances(f, *, project_name: str, sheet_uuid: str, ref: str, u
     f.write("      )\n    )\n")
 
 
+_FLIP_JUSTIFY = {"left": "right", "right": "left"}
+
+
+def horizontal_field(sym_rot: float, justify: str) -> tuple[int, str]:
+    """(field angle, justify) that KiCad draws horizontally with *justify* on screen.
+
+    KiCad composes a field's angle with its symbol's rotation (a field at angle 0 on a
+    symbol rotated 90/270 is drawn vertical) and mirrors left/right justification when the
+    combined angle is 180 or 270. Measured against kicad-cli 10 SVG output.
+    """
+    rot = int(round(sym_rot)) % 360
+    angle = 90 if rot in (90, 270) else 0
+    if rot in (90, 180):
+        justify = _FLIP_JUSTIFY.get(justify, justify)
+    return angle, justify
+
+
 def _emit_instance(f, inst, *, file_uuid: str = "", project_name: str = "") -> None:
     unit = int(getattr(inst, "unit", 1) or 1)
     f.write(
@@ -117,16 +145,18 @@ def _emit_instance(f, inst, *, file_uuid: str = "", project_name: str = "") -> N
     )
     f.write("    (in_bom yes) (on_board yes) (fields_autoplaced yes)\n")
     f.write(f'    (uuid "{inst.uuid}")\n')
-    f.write(
-        f'    (property "Reference" "{kicad_string_escape(inst.ref)}" '
-        f'(at {fmt_mm(inst.x)} {fmt_mm(inst.y - 5.08)} 0)\n'
-    )
-    f.write("      (effects (font (size 1.27 1.27) (thickness 0.15)))\n    )\n")
-    f.write(
-        f'    (property "Value" "{kicad_string_escape(inst.value)}" '
-        f'(at {fmt_mm(inst.x)} {fmt_mm(inst.y + 5.08)} 0)\n'
-    )
-    f.write("      (effects (font (size 1.27 1.27) (thickness 0.15)))\n    )\n")
+    for prop, text, at, fallback_dy in (
+        ("Reference", inst.ref, getattr(inst, "ref_at", None), -5.08),
+        ("Value", inst.value, getattr(inst, "value_at", None), 5.08),
+    ):
+        px, py, just = at if at else (inst.x, inst.y + fallback_dy, "center")
+        angle, just = horizontal_field(inst.rot or 0, just)
+        jtxt = f" (justify {just})" if just in ("left", "right") else ""
+        f.write(
+            f'    (property "{prop}" "{kicad_string_escape(text)}" '
+            f'(at {fmt_mm(px)} {fmt_mm(py)} {angle})\n'
+        )
+        f.write(f"      (effects (font (size 1.27 1.27) (thickness 0.15)){jtxt})\n    )\n")
     f.write(
         f'    (property "Footprint" "{kicad_string_escape(inst.footprint)}" '
         f'(at {fmt_mm(inst.x)} {fmt_mm(inst.y + 7.62)} 0) '
@@ -190,16 +220,19 @@ def _emit_bus_entry(f, x, y, dx=2.54, dy=2.54) -> None:
     f.write(f'    (uuid "{uid}")\n  )\n')
 
 
-def _emit_label(f, name: str, x: float, y: float, kind: str, shape: str = "passive") -> None:
+def _emit_label(f, name: str, x: float, y: float, kind: str, shape: str = "passive", rot: int = 0) -> None:
     uid = det_uuid(f"label:{kind}:{name}:{x:.4f}:{y:.4f}")
     esc = kicad_string_escape(name)
+    rot = int(rot or 0) % 360
     if kind == "hierarchical":
-        f.write(f'  (hierarchical_label "{esc}" (shape {shape}) (at {fmt_mm(x)} {fmt_mm(y)} 0)\n')
+        f.write(f'  (hierarchical_label "{esc}" (shape {shape}) (at {fmt_mm(x)} {fmt_mm(y)} {rot})\n')
     elif kind == "global":
-        f.write(f'  (global_label "{esc}" (shape {shape}) (at {fmt_mm(x)} {fmt_mm(y)} 0)\n')
+        f.write(f'  (global_label "{esc}" (shape {shape}) (at {fmt_mm(x)} {fmt_mm(y)} {rot})\n')
     else:
-        f.write(f'  (label "{esc}" (at {fmt_mm(x)} {fmt_mm(y)} 0)\n')
-    f.write('    (effects (font (size 1.27 1.27)) (justify left))\n')
+        f.write(f'  (label "{esc}" (at {fmt_mm(x)} {fmt_mm(y)} {rot})\n')
+    # Text runs away from the connection point (0/90: right/up, 180/270: left/down).
+    just = "left" if rot in (0, 90) else "right"
+    f.write(f'    (effects (font (size 1.27 1.27)) (justify {just}))\n')
     f.write(f'    (uuid "{uid}")\n  )\n')
 
 
@@ -209,7 +242,8 @@ def _emit_power_port(f, port, *, file_uuid: str = "", project_name: str = "") ->
     # Sheet Y is flipped vs symbol-local: world_y = inst_y - dy ⇒ inst_y = world_y + dy.
     sx, sy = port.x - dx, port.y + dy
     lib = port.lib_id
-    f.write(f'  (symbol (lib_id "{kicad_string_escape(lib)}") (at {fmt_mm(sx)} {fmt_mm(sy)} 0) (unit 1)\n')
+    rot = int(getattr(port, "rot", 0) or 0)
+    f.write(f'  (symbol (lib_id "{kicad_string_escape(lib)}") (at {fmt_mm(sx)} {fmt_mm(sy)} {rot}) (unit 1)\n')
     f.write("    (in_bom no) (on_board yes) (fields_autoplaced yes)\n")
     f.write(f'    (uuid "{uid}")\n')
     tag = uid.replace("-", "")[:8]
@@ -219,14 +253,27 @@ def _emit_power_port(f, port, *, file_uuid: str = "", project_name: str = "") ->
         f'(effects (font (size 1.27 1.27)) (hide yes)))\n'
     )
     val = "PWR_FLAG" if port.is_pwr_flag else port.net
+    # Value text just past the symbol's tip, in the direction the symbol points.
+    ddx, ddy = getattr(port, "direction", (0, 1 if port.is_gnd else -1))
+    if ddx == 0:
+        vx, vy, want = sx, sy + ddy * 3.81, "center"
+    else:
+        vx, vy, want = sx + ddx * 3.3, sy, ("left" if ddx > 0 else "right")
+    angle, want = horizontal_field(rot, want)
+    just = f" (justify {want})" if want in ("left", "right") else ""
     f.write(
         f'    (property "Value" "{kicad_string_escape(val)}" '
-        f'(at {fmt_mm(sx)} {fmt_mm(sy + (2.54 if port.is_gnd else -2.54))} 0) '
-        f'(effects (font (size 1.27 1.27))))\n'
+        f'(at {fmt_mm(vx)} {fmt_mm(vy)} {angle}) '
+        f'(effects (font (size 1.27 1.27)){just}))\n'
     )
     if file_uuid:
         _emit_kicad9_instances(f, project_name=project_name, sheet_uuid=file_uuid, ref=ref, unit=1)
     f.write("  )\n")
+
+
+def _emit_junction(f, x, y) -> None:
+    uid = det_uuid(f"junction:{x:.4f},{y:.4f}")
+    f.write(f'  (junction (at {fmt_mm(x)} {fmt_mm(y)}) (diameter 0) (color 0 0 0 0) (uuid "{uid}"))\n')
 
 
 def _emit_nc(f, x, y) -> None:
@@ -254,11 +301,13 @@ def _write_sheet_body(
     for e in getattr(ir, "bus_entries", None) or []:
         _emit_bus_entry(f, e.x, e.y, e.dx, e.dy)
     for lb in ir.labels:
-        _emit_label(f, lb.name, lb.x, lb.y, lb.kind, getattr(lb, "shape", "passive"))
+        _emit_label(f, lb.name, lb.x, lb.y, lb.kind, getattr(lb, "shape", "passive"), getattr(lb, "rot", 0))
     for p in ir.power_ports:
         _emit_power_port(f, p, file_uuid=file_uuid, project_name=project_name)
     for nc in ir.no_connects:
         _emit_nc(f, nc.x, nc.y)
+    for j in getattr(ir, "junctions", None) or []:
+        _emit_junction(f, j.x, j.y)
     for sh in ir.sheets:
         f.write(f'  (sheet (at {fmt_mm(sh.x)} {fmt_mm(sh.y)}) (size {fmt_mm(sh.w)} {fmt_mm(sh.h)})\n')
         f.write(
@@ -273,7 +322,7 @@ def _write_sheet_body(
         )
         f.write(f'    (uuid "{sh.uuid}")\n')
         for i, pin in enumerate(sh.pins):
-            rot = int(getattr(pin, "rot", 180) or 180)
+            rot = int(getattr(pin, "rot", 180))  # 0 is a real angle (right edge); "or 180" turned it into 180
             justify = "right" if rot == 180 else "left"
             f.write(
                 f'    (pin "{kicad_string_escape(pin.name)}" {pin.pin_type} '
@@ -282,7 +331,12 @@ def _write_sheet_body(
             f.write(f'      (effects (font (size 1.27 1.27)) (justify {justify}))\n')
             f.write(f'      (uuid "{det_uuid(f"hpin:{sh.name}:{pin.name}:{i}")}")\n    )\n')
         f.write("  )\n")
-    _title_block(f, ir.title, ir.rev, ir.company)
+    notes = list(getattr(ir, "title_comments", None) or [])
+    if not notes:
+        ta = getattr(ir, "ambient_c", None)
+        if ta is not None:
+            notes.append(f"Ambient Ta={ta} C (OpenHaC DOC-002)")
+    _title_block(f, ir.title, ir.rev, ir.company, comments=notes)
     f.write("  (sheet_instances\n    (path \"/\" (page \"1\"))\n")
     for pth, page in (sheet_paths or []):
         f.write(f'    (path "{kicad_string_escape(pth)}" (page "{kicad_string_escape(str(page))}"))\n')
@@ -419,6 +473,11 @@ def generate_schematic(
         hierarchical=hierarchical,
         circuit_ir=circuit_ir,
     )
+    # Title block: the project, not the tool ("OpenHaC" when the board had no project name).
+    if str(project_name or "").strip() and ir.title in ("", "OpenHaC"):
+        ir.title = str(project_name).strip()
+        for sheet_name, child in (ir.child_sheets or {}).items():
+            child.title = f"{ir.title} - {sheet_name}"
     overlay = getattr(board, "_kicad_artwork_overlay", None)
     if overlay is not None:
         from openhac.compiler.kicad_artwork import merge_schematic_overlay, raise_if_overlay_conflicts
@@ -484,6 +543,7 @@ def generate_schematic(
             root_ir.labels = list(ir.root_labels) + [lb for lb in ir.labels if not lb.sheet or lb.sheet == "root"]
             root_ir.power_ports = [p for p in ir.power_ports if not p.sheet or p.sheet == "root"]
             root_ir.no_connects = [nc for nc in ir.no_connects if not nc.sheet or nc.sheet == "root"]
+            root_ir.junctions = [j for j in ir.junctions if not j.sheet or j.sheet == "root"]
             root_ir.buses = [b for b in ir.buses if not b.sheet or b.sheet == "root"]
             root_ir.bus_entries = [e for e in ir.bus_entries if not e.sheet or e.sheet == "root"]
             root_ir.instances = root_instances
