@@ -10,9 +10,9 @@ from __future__ import annotations
 import copy
 import logging
 from enum import Enum
-from typing import Any, Dict, Generic, Iterator, Optional, Tuple, Type, TypeVar, Union, get_args, get_origin
+from typing import Any, Dict, Generic, Iterator, Optional, Type, TypeVar, Union, get_args, get_origin
 
-from openhac.core.domains import DigitalDomain, ElectricalDomain
+from openhac.core.domains import ElectricalDomain
 from openhac.core.exceptions import (
     ERCDriverContentionError,
     ERCDomainMismatchError,
@@ -192,7 +192,7 @@ class Signal(Generic[D]):
 
     def flipped(self) -> Signal[Any]:
         """Return a copy of this signal with its direction inverted."""
-        new_sig = Signal(
+        new_sig: Signal[Any] = Signal(
             name=self.name,
             direction=self.direction.flipped(),
             default_pullup=self.default_pullup,
@@ -277,7 +277,8 @@ class Signal(Generic[D]):
 
     def __repr__(self) -> str:
         proto_str = f"{self.parent_protocol.name}." if self.parent_protocol else ""
-        return f"Signal({proto_str}{self.name or "unnamed"}, dir={self.direction.value})"
+        name = self.name or "unnamed"
+        return f"Signal({proto_str}{name}, dir={self.direction.value})"
 
 
 class Protocol:
@@ -348,7 +349,7 @@ class Protocol:
         # Instantiate bound signals from class templates
         for sig_name, template in self._signal_templates.items():
             sig_domain = template.domain or self.domain
-            bound_sig = Signal(
+            bound_sig: Signal[Any] = Signal(
                 name=sig_name,
                 direction=template.direction,
                 default_pullup=template.default_pullup,

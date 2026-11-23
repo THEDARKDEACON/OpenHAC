@@ -6,7 +6,6 @@ Photo-interrupters, LED Drivers, SSRs, and Infrared links.
 
 from openhac.core.base import Component, Module
 from openhac.stdlib.passives import _ParametricMixin
-from openhac.core.net import Net
 
 
 class PhotoInterrupter(Module, _ParametricMixin):
@@ -31,14 +30,9 @@ class PhotoInterrupter(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: ITR9608-F
-            generic_name = "ITR9608-F"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -72,14 +66,9 @@ class LED_Driver(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: AL8843 (Buck), PT4115
-            generic_name = "PT4115"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -113,14 +102,9 @@ class Opto_Relay(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: TLP172A
-            generic_name = "TLP172A"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -151,14 +135,9 @@ class Infrared_TX_RX(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: TSOP38238 (RX), IR908-7C (TX)
-            generic_name = "TSOP38238" if type == "RX" else "IR908-7C"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)

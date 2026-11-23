@@ -1,0 +1,210 @@
+[
+  {
+    "generic_name": "Raspberry_Pi_5_8GB",
+    "supplier_sku": "C2114620",
+    "category": "Single Board Computers",
+    "kicad_footprint": "Connector_PinHeader_2.54mm:PinHeader_2x20_P2.54mm_Vertical",
+    "pinout": [
+      {
+        "num": "1",
+        "name": "3.3V",
+        "type": "power_in"
+      },
+      {
+        "num": "2",
+        "name": "5V",
+        "type": "power_in"
+      },
+      {
+        "num": "3",
+        "name": "SDA1",
+        "type": "bidirectional"
+      },
+      {
+        "num": "4",
+        "name": "5V",
+        "type": "power_in"
+      },
+      {
+        "num": "5",
+        "name": "SCL1",
+        "type": "bidirectional"
+      },
+      {
+        "num": "6",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "7",
+        "name": "GPIO4",
+        "type": "bidirectional"
+      },
+      {
+        "num": "8",
+        "name": "UART_TX0",
+        "type": "output"
+      },
+      {
+        "num": "9",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "10",
+        "name": "UART_RX0",
+        "type": "input"
+      },
+      {
+        "num": "11",
+        "name": "GPIO17",
+        "type": "bidirectional"
+      },
+      {
+        "num": "12",
+        "name": "PWM18",
+        "type": "bidirectional"
+      },
+      {
+        "num": "13",
+        "name": "GPIO27",
+        "type": "bidirectional"
+      },
+      {
+        "num": "14",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "15",
+        "name": "GPIO22",
+        "type": "bidirectional"
+      },
+      {
+        "num": "16",
+        "name": "GPIO23",
+        "type": "bidirectional"
+      },
+      {
+        "num": "17",
+        "name": "3.3V",
+        "type": "power_in"
+      },
+      {
+        "num": "18",
+        "name": "GPIO24",
+        "type": "bidirectional"
+      },
+      {
+        "num": "19",
+        "name": "MOSI0",
+        "type": "bidirectional"
+      },
+      {
+        "num": "20",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "21",
+        "name": "MISO0",
+        "type": "bidirectional"
+      },
+      {
+        "num": "22",
+        "name": "GPIO25",
+        "type": "bidirectional"
+      },
+      {
+        "num": "23",
+        "name": "SCLK0",
+        "type": "bidirectional"
+      },
+      {
+        "num": "24",
+        "name": "CE0",
+        "type": "bidirectional"
+      },
+      {
+        "num": "25",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "26",
+        "name": "CE1",
+        "type": "bidirectional"
+      },
+      {
+        "num": "27",
+        "name": "ID_SD",
+        "type": "bidirectional"
+      },
+      {
+        "num": "28",
+        "name": "ID_SC",
+        "type": "bidirectional"
+      },
+      {
+        "num": "29",
+        "name": "GPIO5",
+        "type": "bidirectional"
+      },
+      {
+        "num": "30",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "31",
+        "name": "GPIO6",
+        "type": "bidirectional"
+      },
+      {
+        "num": "32",
+        "name": "PWM12",
+        "type": "bidirectional"
+      },
+      {
+        "num": "33",
+        "name": "PWM13",
+        "type": "bidirectional"
+      },
+      {
+        "num": "34",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "35",
+        "name": "MISO1",
+        "type": "bidirectional"
+      },
+      {
+        "num": "36",
+        "name": "CE2",
+        "type": "bidirectional"
+      },
+      {
+        "num": "37",
+        "name": "GPIO26",
+        "type": "bidirectional"
+      },
+      {
+        "num": "38",
+        "name": "MOSI1",
+        "type": "bidirectional"
+      },
+      {
+        "num": "39",
+        "name": "GND",
+        "type": "power_in"
+      },
+      {
+        "num": "40",
+        "name": "SCLK1",
+        "type": "bidirectional"
+      }
+    ]
+  }
+]

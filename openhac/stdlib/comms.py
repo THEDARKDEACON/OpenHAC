@@ -1,73 +1,67 @@
 """
 comms.py — Communication and interface controller wrappers.
 
-Includes USB-Serial bridges, Ethernet controllers, and CAN-bus transceivers.
+USB-serial bridges, SPI Ethernet controllers and CAN transceivers. The design names the
+part (no default part numbers); pins are wired by function from the part's pinout.
 """
 from openhac.core.base import Component, Module
-from openhac.core.net import Net, Bus
+from openhac.core.net import Net
+from openhac.core.pin_roles import connect_role
+
 
 class USBSerialBridge(Module):
-    """USB-to-UART bridge (CH340G/C compatible)."""
-    def __init__(self, mpn: str = "CH340C"):
-        super().__init__(f"USB_UART_{mpn}")
-        self.ic = self.add(Component(mpn))
-        self.vcc = Net("VCC")
-        self.gnd = Net("GND")
-        self.tx = Net("TX")
-        self.rx = Net("RX")
-        
-        # Semantic mapping
-        self.ic["VCC"] += self.vcc
-        self.ic["GND"] += self.gnd
-        self.ic["TX"] += self.tx
-        self.ic["RX"] += self.rx
-        
-        # USB D+/D- semantic lookup
-        self.ic["D+"] += Net("USB_DP")
-        self.ic["D-"] += Net("USB_DN")
+    """USB-to-UART bridge (e.g. CH340C, CP2102N, FT232R)."""
 
+    def __init__(self, part: str, *, pin_map=None):
+        super().__init__(f"USB_UART_{part}")
+        self.ic = self.add(Component(part))
+        self.vcc = Net.fresh(f"{self.name}_VCC")
+        self.gnd = Net("GND")
+        self.tx = Net.fresh(f"{self.name}_TX")
+        self.rx = Net.fresh(f"{self.name}_RX")
+        self.dp = Net.fresh(f"{self.name}_USB_DP")
+        self.dn = Net.fresh(f"{self.name}_USB_DN")
+        for role, net in (("VCC", self.vcc), ("GND", self.gnd), ("TXD", self.tx), ("RXD", self.rx),
+                          ("USB_DP", self.dp), ("USB_DN", self.dn)):
+            connect_role(self.ic, role, net, pin_map=pin_map)
         self.power = self.declare_interface("power", self.vcc, self.gnd)
         self.uart = self.declare_interface("uart", tx=self.tx, rx=self.rx)
-        self.usb = self.declare_interface("usb", dp=self.ic["D+"], dn=self.ic["D-"])
+        self.usb = self.declare_interface("usb", dp=self.dp, dn=self.dn)
+
 
 class EthernetController(Module):
-    """W5500 SPI-to-Ethernet Controller."""
-    def __init__(self):
-        super().__init__("W5500_Ethernet")
-        self.ic = self.add(Component("W5500"))
-        self.vcc = Net("3V3")
+    """SPI Ethernet controller (e.g. W5500, ENC28J60)."""
+
+    def __init__(self, part: str, *, pin_map=None):
+        super().__init__(f"ETH_{part}")
+        self.ic = self.add(Component(part))
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        
-        # Power
-        self.ic["VCC"] += self.vcc
-        self.ic["GND"] += self.gnd
-        
-        # SPI Interface (Semantic)
-        self.ic["MOSI"] += Net("MOSI")
-        self.ic["MISO"] += Net("MISO")
-        self.ic["SCLK"] += Net("SCLK")
-        self.ic["CS"]   += Net("nCS")
-        
+        connect_role(self.ic, "VCC", self.vcc, pin_map=pin_map)
+        connect_role(self.ic, "GND", self.gnd, pin_map=pin_map)
+        spi = {}
+        for role in ("MOSI", "MISO", "SCLK", "CS"):
+            spi[role.lower()] = Net.fresh(f"{self.name}_{role}")
+            connect_role(self.ic, role, spi[role.lower()], pin_map=pin_map)
         self.power = self.declare_interface("power", self.vcc, self.gnd)
-        self.spi = self.declare_interface("spi", mosi=self.ic["MOSI"], miso=self.ic["MISO"], 
-                                         sclk=self.ic["SCLK"], cs=self.ic["CS"])
+        self.spi = self.declare_interface("spi", **spi)
+
 
 class CANTransceiver(Module):
-    """CAN-bus transceiver (TJA1051 or similar)."""
-    def __init__(self, mpn: str = "TJA1051T"):
-        super().__init__(f"CAN_{mpn}")
-        self.ic = self.add(Component(mpn))
-        self.vcc = Net("VCC")
+    """CAN transceiver (e.g. TJA1051T, SN65HVD230, MCP2562)."""
+
+    def __init__(self, part: str, *, pin_map=None):
+        super().__init__(f"CAN_{part}")
+        self.ic = self.add(Component(part))
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        
-        self.ic["VCC"] += self.vcc
-        self.ic["GND"] += self.gnd
-        self.ic["TX"] += Net("CAN_TX")
-        self.ic["RX"] += Net("CAN_RX")
-        
-        self.ic["CANH"] += Net("CAN_H")
-        self.ic["CANL"] += Net("CAN_L")
-        
+        self.txd = Net.fresh(f"{self.name}_TXD")
+        self.rxd = Net.fresh(f"{self.name}_RXD")
+        self.canh = Net.fresh(f"{self.name}_CANH")
+        self.canl = Net.fresh(f"{self.name}_CANL")
+        for role, net in (("VCC", self.vcc), ("GND", self.gnd), ("TXD", self.txd), ("RXD", self.rxd),
+                          ("CANH", self.canh), ("CANL", self.canl)):
+            connect_role(self.ic, role, net, pin_map=pin_map)
         self.power = self.declare_interface("power", self.vcc, self.gnd)
-        self.mcu_side = self.declare_interface("mcu", tx=self.ic["TX"], rx=self.ic["RX"])
-        self.bus_side = self.declare_interface("bus", high=self.ic["CANH"], low=self.ic["CANL"])
+        self.mcu_side = self.declare_interface("mcu", tx=self.txd, rx=self.rxd)
+        self.bus_side = self.declare_interface("bus", high=self.canh, low=self.canl)

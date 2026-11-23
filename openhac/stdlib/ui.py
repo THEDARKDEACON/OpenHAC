@@ -7,6 +7,7 @@ LEDs (with auto-resistor calculation) and Buttons.
 from openhac.core.base import Component, Module
 from openhac.stdlib.passives import _ParametricMixin, Resistor
 from openhac.core.net import Net
+from openhac.core.pin_roles import connect_role, connect_two_terminal
 
 
 class IndicatorLED(Module, _ParametricMixin):
@@ -19,8 +20,9 @@ class IndicatorLED(Module, _ParametricMixin):
         package: LED SMD package (e.g. "0603", "0805").
     """
 
-    def __init__(self, color: str = "green", current_ma: float = 10.0,
-                 v_supply: float = 3.3, package: str = "0603", **kwargs):
+    def __init__(self, color: str = "green", current_ma: float = 10.0, *,
+                 v_supply: float, package: str = "0603", v_f: float | None = None,
+                 resistor_package: str | None = None, pin_map=None, **kwargs):
         super().__init__(f"LED_{color.upper()}")
 
         db = Component.db
@@ -47,34 +49,31 @@ class IndicatorLED(Module, _ParametricMixin):
 
         self.led = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
 
-        # Calculate resistor value
-        # Vf (Forward Voltage) is ideally in comp_data. Fallback to common values.
-        v_f = float(comp_data.get("v_f") or comp_data.get("forward_voltage") or 2.0)
-        
+        # Series resistor from the LED's forward voltage (catalog or v_f=); no assumed Vf.
+        if v_f is None:
+            raw = comp_data.get("v_f") or comp_data.get("forward_voltage")
+            v_f = float(str(raw).rstrip("Vv")) if raw not in (None, "") else None
+        if v_f is None:
+            raise ValueError(f"{desc}: catalog row has no forward voltage; pass v_f=.")
         if v_supply <= v_f:
-            # Supply too low, warning
-            import logging
-            logging.getLogger("openhac").warning(
-                f"IndicatorLED {color}: Supply voltage {v_supply}V is <= Forward Voltage {v_f}V. "
-                "LED may not illuminate."
-            )
-            r_val_ohms = 10.0 # fallback
-        else:
-            r_val_ohms = (v_supply - v_f) / (current_ma / 1000.0)
+            raise ValueError(f"{desc}: supply {v_supply} V does not exceed forward voltage {v_f} V.")
+        from openhac.compiler.parametric_solvers import format_resistance, get_e_series
 
-        # Pick nearest E12 value (Resistor class handles parametric search for closest match)
-        r_str = f"{int(r_val_ohms)}R" if r_val_ohms < 1000 else f"{round(r_val_ohms/1000, 1)}k"
-        self.res = self.add(Resistor(value=r_str, package=package))
+        r_ideal = (v_supply - v_f) / (current_ma / 1000.0)
+        # Next E24 value at or above the ideal keeps the current at or below current_ma.
+        r_val = min(v for v in get_e_series(series="E24", min_val=1.0, max_val=1e7) if v >= r_ideal)
+        rkw = {"package": resistor_package} if resistor_package else {}
+        self.res = self.add(Resistor(value=format_resistance(r_val), **rkw))
 
         # Internal wiring: [Supply] -> [Resistor] -> [LED Anode] | [LED Cathode] -> [GND]
-        self.vin = Net("VIN")
+        self.vin = Net.fresh(f"{self.name}_VIN")
         self.gnd = Net("GND")
-        self._inter = Net("LED_ANODE")
+        self._inter = Net.fresh(f"{self.name}_LED_ANODE")
 
-        self.res.p1 += self.vin
-        self.res.p2 += self._inter
-        self.led["1"] += self._inter # Anode
-        self.led["2"] += self.gnd    # Cathode
+        connect_two_terminal(self.res._comp, self.vin, self._inter)
+        # KiCad LED pin 1 is the cathode; by role, not number (1=anode reversed the LED).
+        connect_role(self.led, "ANODE", self._inter, pin_map=pin_map)
+        connect_role(self.led, "CATHODE", self.gnd, pin_map=pin_map)
 
         self.power = self.declare_interface("power", self.vin, self.gnd)
 
@@ -115,7 +114,7 @@ class Button(Module, _ParametricMixin):
         self._comp = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
 
         # Standard 2-pin switch
-        self.p1 = Net("P1")
-        self.p2 = Net("P2")
+        self.p1 = Net.fresh(f"{self.name}_P1")
+        self.p2 = Net.fresh(f"{self.name}_P2")
         self._comp["1"] += self.p1
         self._comp["2"] += self.p2

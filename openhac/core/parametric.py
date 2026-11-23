@@ -35,11 +35,9 @@ class ParametricModule(Module):
         logger.info(f"Resolving ParametricModule '{self.name}' (Category: {self.category})")
         
         # 1. Query the database
-        search_kw = {
-            k: v
-            for k, v in self.constraints.items()
-            if k not in ("l_value", "c_in", "c_out")
-        }
+        # Design inputs (values, pin maps) are not catalog filters.
+        design_keys = set(getattr(self, "DESIGN_KEYS", ()) or ("l_value", "c_in", "c_out"))
+        search_kw = {k: v for k, v in self.constraints.items() if k not in design_keys}
         part_data, fallback = self._db.parametric_search(
             category=self.category,
             **search_kw,

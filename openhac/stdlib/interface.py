@@ -32,14 +32,9 @@ class RS485_Transceiver(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: MAX3485 (3.3V), MAX485 (5V)
-            generic_name = "MAX3485" if v_cc < 4.0 else "MAX485"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -50,12 +45,12 @@ class RS485_Transceiver(Module, _ParametricMixin):
         self.c_bypass = self.add(Capacitor(value="100nF", package="0603"))
 
         # Nets
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        self.a = Net("A")
-        self.b = Net("B")
-        self.tx = Net("TX")
-        self.rx = Net("RX")
+        self.a = Net.fresh(f"{self.name}_A")
+        self.b = Net.fresh(f"{self.name}_B")
+        self.tx = Net.fresh(f"{self.name}_TX")
+        self.rx = Net.fresh(f"{self.name}_RX")
 
         # Basic wiring (DB handles mapping)
         self.ic["VCC"] += self.vcc, self.c_bypass.p1
@@ -93,14 +88,9 @@ class CAN_Transceiver(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: TJA1050, SN65HVD230
-            generic_name = "SN65HVD230" if v_cc < 4.0 else "TJA1050"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -108,12 +98,12 @@ class CAN_Transceiver(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.c_bypass = self.add(Capacitor(value="100nF", package="0603"))
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        self.canh = Net("CANH")
-        self.canl = Net("CANL")
-        self.tx = Net("TX")
-        self.rx = Net("RX")
+        self.canh = Net.fresh(f"{self.name}_CANH")
+        self.canl = Net.fresh(f"{self.name}_CANL")
+        self.tx = Net.fresh(f"{self.name}_TX")
+        self.rx = Net.fresh(f"{self.name}_RX")
 
         self.ic["VCC"] += self.vcc, self.c_bypass.p1
         self.ic["GND"] += self.gnd, self.c_bypass.p2
@@ -149,14 +139,9 @@ class USB_Controller(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: CP2102, CH340
-            generic_name = "CP2102"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -169,7 +154,10 @@ class BusBuffer(Module, _ParametricMixin):
     """Parametric I2C/SPI Bus Buffer / Repeater."""
 
     def __init__(self, protocol: str = "I2C", **kwargs):
-        super().__init__(f"{protocol}_Buffer")
+        raise NotImplementedError(
+            "BusBuffer has no implementation yet (it used to return an empty module). Select a part "
+            "with Component(\"<part>\") and wire it with openhac.core.pin_roles.connect_role."
+        )
 
 
 class Ethernet_PHY(Module, _ParametricMixin):
@@ -194,14 +182,9 @@ class Ethernet_PHY(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: LAN8720A
-            generic_name = "LAN8720A"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)

@@ -12,7 +12,6 @@ import logging
 import re
 import urllib.parse
 import urllib.request
-import warnings
 
 from openhac.version_info import user_agent
 from openhac.database.lookup_meta import (
@@ -34,109 +33,39 @@ class OfflineCompilationError(EnvironmentError):
 
 
 # -----------------------------------------------------------------------
-# KiCad footprint translation dictionary
+# Footprints and symbols for live (JIT) parts.
 # -----------------------------------------------------------------------
+# Footprints come from the shared, data-driven resolver (footprint_map.json + KiCad library
+# introspection; nothing is returned unless the footprint exists in the installed library).
+# Symbols: only the generic two-terminal Device symbols are correct by definition. The old
+# table gave every regulator the AMS1117-3.3 symbol, every MCU the STM32F407VETx symbol and
+# every accelerometer the BMI160 symbol, and pinouts were then read from those symbols.
 
-_FOOTPRINT_MAP = {
-    "resistors": {
-        "0201": "Resistor_SMD:R_0201_0603Metric",
-        "0402": "Resistor_SMD:R_0402_1005Metric",
-        "0603": "Resistor_SMD:R_0603_1608Metric",
-        "0805": "Resistor_SMD:R_0805_2012Metric",
-        "1206": "Resistor_SMD:R_1206_3216Metric",
-        "1210": "Resistor_SMD:R_1210_3225Metric",
-        "2010": "Resistor_SMD:R_2010_5025Metric",
-        "2512": "Resistor_SMD:R_2512_6332Metric",
-    },
-    "capacitors": {
-        "0201": "Capacitor_SMD:C_0201_0603Metric",
-        "0402": "Capacitor_SMD:C_0402_1005Metric",
-        "0603": "Capacitor_SMD:C_0603_1608Metric",
-        "0805": "Capacitor_SMD:C_0805_2012Metric",
-        "1206": "Capacitor_SMD:C_1206_3216Metric",
-        "1210": "Capacitor_SMD:C_1210_3225Metric",
-    },
-    "leds": {
-        "0402": "LED_SMD:LED_0402_1005Metric",
-        "0603": "LED_SMD:LED_0603_1608Metric",
-        "0805": "LED_SMD:LED_0805_2012Metric",
-        "1206": "LED_SMD:LED_1206_3216Metric",
-    },
-    "voltage_regulators": {
-        "SOT-223": "Package_TO_SOT_SMD:SOT-223-3_TabPin2",
-        "SOT-23": "Package_TO_SOT_SMD:SOT-23",
-        "TO-252": "Package_TO_SOT_SMD:TO-252-2",
-        "TO-263": "Package_TO_SOT_SMD:TO-263-3_TabPin2",
-        "TO-220": "Package_TO_SOT_THT:TO-220-3_Horizontal_TabDown",
-    },
-    "mosfets": {
-        "SOT-23": "Package_TO_SOT_SMD:SOT-23",
-        "SOT-23-3": "Package_TO_SOT_SMD:SOT-23",
-        "SOT-23-6": "Package_TO_SOT_SMD:SOT-23-6_Handsoldering",
-        "SOT-223": "Package_TO_SOT_SMD:SOT-223-3_TabPin2",
-        "TO-252": "Package_TO_SOT_SMD:TO-252-2",
-    },
-    "diodes": {
-        "SOD-123": "Diode_SMD:D_SOD-123",
-        "SOD-323": "Diode_SMD:D_SOD-323",
-        "SOD-523": "Diode_SMD:D_SOD-523",
-        "SOT-23": "Diode_SMD:D_SOT-23",
-        "SMA": "Diode_SMD:D_SMA",
-        "SMB": "Diode_SMD:D_SMB",
-    },
-    "connectors": {
-        "USB-C": "Connector_USB:USB_C_Receptacle_USB2.0_16P",
-    },
-    "accelerometers": {
-        "LGA-14": "Package_LGA:LGA-14_3x5mm_P0.8mm",
-        "LGA-16": "Package_LGA:LGA-16_3x3mm_P0.5mm",
-    },
-}
-
-# Category → default KiCad symbol
-_SYMBOL_MAP = {
+_GENERIC_SYMBOLS = {
     "resistors": "Device:R",
     "capacitors": "Device:C",
+    "inductors": "Device:L",
     "leds": "Device:LED",
-    "mosfets": "Device:Q_NMOS_GDS",
-    "voltage_regulators": "Regulator_Linear:AMS1117-3.3",
     "diodes": "Device:D",
-    "connectors": "Connector_Generic:Conn_01x02",
-    "microcontrollers": "MCU_ST_STM32:STM32F407VETx",
-    "accelerometers": "Sensor:BMI160",
 }
 
 
-def _resolve_footprint(category: str, package: str, generic_name: str = "") -> str:
-    """Map raw package string to KiCad footprint."""
-    cat = category.lower()
-    gn = generic_name.upper()
-    if not cat or cat == "components" or cat == "smd components":
-        if gn.startswith("C_"): cat = "capacitors"
-        elif gn.startswith("R_"): cat = "resistors"
-        elif gn.startswith("L_") or gn.startswith("INDUCTOR_"): cat = "inductors"
-        elif gn.startswith("LED_"): cat = "leds"
-        elif gn.startswith("D_") or gn.startswith("ESD_"): cat = "diodes"
-        elif gn.startswith("XTAL_"): cat = "crystals"
-        elif gn.startswith("CONN_"): cat = "connectors"
+def _resolve_footprint(category: str, package: str, generic_name: str = "") -> str:  # noqa: ARG001
+    """Verified KiCad footprint for *package* in *category*, or ``""`` when unknown."""
+    if not package:
+        return ""
+    from openhac.database.sync_jlc import _package_to_footprint
 
-    cat_map = _FOOTPRINT_MAP.get(cat, {})
-    if package in cat_map:
-        return cat_map[package]
-    # Fuzzy: try stripping whitespace / case
-    pkg_clean = package.strip().upper() if package else ""
-    for key, val in cat_map.items():
-        if key.upper() == pkg_clean:
-            return val
-    # Generic fallback
-    if package:
-        return f"Package_TO_SOT_SMD:{package}"
-    return "Package_TO_SOT_SMD:SOT-23"
+    try:
+        return _package_to_footprint(category.lower(), package, allow_easyeda=False) or ""
+    except (OSError, ValueError) as e:
+        logger.warning("Footprint resolution failed for %s/%s: %s", category, package, e)
+        return ""
 
 
-def _resolve_symbol(category: str, description: str = "") -> str:
-    """Pick the best KiCad symbol for a given category."""
-    return _SYMBOL_MAP.get(category, "Device:Q")
+def _resolve_symbol(category: str, description: str = "") -> str:  # noqa: ARG001
+    """Generic Device symbol for two-terminal categories, else ``""`` (needs part CAD)."""
+    return _GENERIC_SYMBOLS.get(str(category or "").lower(), "")
 
 
 def _infer_category(query_params: dict) -> str:
@@ -214,14 +143,12 @@ def _query_matches_item(
     return False
 
 
-def _jit_lookup_confidence(category: str, package: str, matched_item: bool) -> str:
-    """Classify JIT mapping quality for LIB-003 (only *low* is blocked by default)."""
-    if not matched_item:
+def _jit_lookup_confidence(category: str, package: str, matched_item: bool,  # noqa: ARG001
+                           *, footprint: str = "", symbol: str = "") -> str:
+    """LIB-003 confidence: high only for a matched part with a verified footprint and symbol."""
+    if not matched_item or not footprint:
         return CONFIDENCE_LOW
-    fp_map = _FOOTPRINT_MAP.get(category, {})
-    if package and package in fp_map:
-        return CONFIDENCE_HIGH
-    return CONFIDENCE_MEDIUM
+    return CONFIDENCE_HIGH if symbol else CONFIDENCE_MEDIUM
 
 
 def _build_search_query(query_params: dict) -> str:
@@ -327,11 +254,14 @@ def fetch_and_map_part(query_params: dict) -> dict | None:
             k: v for k, v in best.items()
             if k not in ("lcsc", "mfr", "description", "package", "manufacturer")
         }),
-        "jlc_class": best.get("stock", 0) > 1000 and "Basic" or "Extended",
+        # JLC's own Basic/Extended flag; it has nothing to do with stock level.
+        "jlc_class": ("Basic" if best.get("is_basic") else "Extended") if "is_basic" in best else "",
         "mouser_sku": "",
         "digikey_sku": "",
         "spice_include": "",
-        LOOKUP_CONFIDENCE_KEY: _jit_lookup_confidence(category, package, matched_item),
+        LOOKUP_CONFIDENCE_KEY: _jit_lookup_confidence(
+            category, package, matched_item, footprint=footprint, symbol=symbol
+        ),
     }
     try:
         from openhac.database.passive_ratings import enrich_comp_data_from_jlc_item

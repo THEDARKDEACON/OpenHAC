@@ -10,7 +10,7 @@ from typing import Any
 
 from openhac.core.exceptions import CatalogLockError
 from openhac.database.catalog_coverage import catalog_grade, sha256_file
-from openhac.database.pin_policy import parse_pinout, pinout_hash
+from openhac.database.pin_policy import pinout_hash
 
 logger = logging.getLogger("openhac.catalog_lock")
 
@@ -31,11 +31,6 @@ def discover_lock_path(
     if explicit:
         p = Path(explicit)
         return p if p.is_file() else p
-    env = (os.environ.get("OPENHAC_LOCK_FILE") or "").strip()
-    if env:
-        p = Path(env)
-        if p.is_file():
-            return p
     candidates: list[Path] = []
     if script_path:
         sp = Path(script_path)

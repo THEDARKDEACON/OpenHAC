@@ -19,7 +19,6 @@ want a reproducible starter dataset.
 
 import json
 import logging
-import os
 from .db_manager import DatabaseManager
 
 logger = logging.getLogger("openhac.seed")
@@ -237,6 +236,7 @@ def seed_database():
             "mpn": "TP-1mm",
             "supplier_sku": "",
             "description": "1 mm mechanical test pad (KiCad stock lib)",
+            "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
             "category": "testability",
             "jlc_class": "Extended",
         },
@@ -256,6 +256,7 @@ def seed_database():
                 "mpn": "TP-1mm",
                 "supplier_sku": "",
                 "description": "1 mm mechanical test pad (KiCad stock lib)",
+            "pinout_json": '[{"num": "1", "name": "1", "type": "passive"}]',
                 "category": "testability",
                 "jlc_class": "Extended",
             }

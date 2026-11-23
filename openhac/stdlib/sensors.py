@@ -8,6 +8,35 @@ from the database using parametric search.
 from openhac.core.base import Component, Module
 from openhac.stdlib.passives import _ParametricMixin
 from openhac.core.net import Net
+from openhac.core.pin_roles import connect_role, role_pins
+
+
+def _wire_supply_and_bus(module, interface: str, pin_map) -> None:
+    """Supply/ground plus the digital bus, all by pin function (was: bare ``except: pass``)."""
+    module.vcc = Net.fresh(f"{module.name}_VCC")
+    module.gnd = Net("GND")
+    connect_role(module.ic, "VCC", module.vcc, pin_map=pin_map)
+    connect_role(module.ic, "GND", module.gnd, pin_map=pin_map)
+    iface = str(interface or "").upper()
+    if iface == "I2C":
+        nets = {r.lower(): Net.fresh(f"{module.name}_{r}") for r in ("SCL", "SDA")}
+        for role, net in nets.items():
+            connect_role(module.ic, role.upper(), net, pin_map=pin_map)
+        module.i2c = module.declare_interface("i2c", **nets)
+    elif iface == "SPI":
+        nets = {r.lower(): Net.fresh(f"{module.name}_{r}") for r in ("MOSI", "MISO", "SCLK", "CS")}
+        for role, net in nets.items():
+            connect_role(module.ic, role.upper(), net, pin_map=pin_map)
+        module.spi = module.declare_interface("spi", **nets)
+    elif iface == "UART":
+        module.tx = Net.fresh(f"{module.name}_TX")
+        module.rx = Net.fresh(f"{module.name}_RX")
+        connect_role(module.ic, "TXD", module.tx, pin_map=pin_map)
+        connect_role(module.ic, "RXD", module.rx, pin_map=pin_map)
+        module.uart = module.declare_interface("uart", tx=module.tx, rx=module.rx)
+    else:
+        raise ValueError(f"{module.name}: unsupported interface {interface!r} (I2C, SPI, UART)")
+    module.power = module.declare_interface("power", module.vcc, module.gnd)
 
 
 class IMU(Module, _ParametricMixin):
@@ -26,7 +55,7 @@ class IMU(Module, _ParametricMixin):
 
         db = Component.db
 
-        desc = f"IMU(" + \
+        desc = "IMU(" + \
                (f"mpn={mpn}" if mpn else "") + \
                (f", axes={axes}" if axes else "") + \
                (f", package={package}" if package else "") + ")"
@@ -65,8 +94,8 @@ class IMU(Module, _ParametricMixin):
         self._comp = self.add(Component(comp_data["generic_name"], **kwargs))
 
         # Standard IMU interface nets
-        self.vdd = Net(f"{name}_VDD")
-        self.gnd = Net(f"{name}_GND")
+        self.vdd = Net.fresh(f"{name}_VDD")
+        self.gnd = Net.fresh(f"{name}_GND")
 
         self._comp["VDD"] += self.vdd
         self._comp["GND"] += self.gnd
@@ -103,14 +132,9 @@ class TempSensor(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: TMP102 (I2C) or LM35 (Analog)
-            generic_name = "TMP102" if interface == "I2C" else "LM35"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -118,7 +142,7 @@ class TempSensor(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Sensor_Temperature"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         self.ic["VCC"] += self.vcc
         self.ic["GND"] += self.gnd
@@ -129,89 +153,51 @@ class TempSensor(Module, _ParametricMixin):
 
 
 class PressureSensor(Module, _ParametricMixin):
-    """Parametric Pressure Sensor (Barometric)."""
+    """Barometric pressure sensor chosen by the design (e.g. BMP280, LPS22HB, MS5611)."""
 
-    def __init__(self, interface: str = "I2C", **kwargs):
+    def __init__(self, part: str, interface: str = "I2C", *, pin_map=None, **kwargs):
         super().__init__("PRESSURE")
-        db = Component.db
-        
-        # Default to BMP280 as it is extremely common
-        comp_data = db.get_component("BMP280")
-        if not comp_data:
-            comp_data = Component._live_lookup("BMP280")
-            
-        if not comp_data:
-            self._raise_not_found("PressureSensor(BMP280)")
-
-        self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
+        self.ic = self.add(Component(part, **kwargs))
         self.ic.lib = "Sensor_Pressure"
-        
-        self.vcc = Net("VCC")
-        self.gnd = Net("GND")
-        
-        # BMP280 Pinout
-        try:
-            self.ic["VCC"] += self.vcc; self.ic["VDDIO"] += self.vcc
-            self.ic["GND"] += self.gnd
-            self.i2c = self.declare_interface("i2c", scl=self.ic["SCL"], sda=self.ic["SDA"])
-        except:
-            pass
-
-        self.power = self.declare_interface("power", self.vcc, self.gnd)
+        _wire_supply_and_bus(self, interface, pin_map)
 
 
-class BNO055_IMU(Module):
-    """BNO055 9-DOF Intelligent 9-axis Absolute Orientation Sensor."""
-    def __init__(self):
-        super().__init__("BNO055")
-        self.ic = self.add(Component("BNO055"))
-        self.vcc = Net("3V3")
-        self.gnd = Net("GND")
-        
-        # Data-driven mapping
-        self.ic["VCC"] += self.vcc
-        self.ic["GND"] += self.gnd
-        
-        self.power = self.declare_interface("power", self.vcc, self.gnd)
-        self.i2c = self.declare_interface("i2c", scl=self.ic["SCL"], sda=self.ic["SDA"])
+
+
 
 
 class GPS_Module(Module):
-    """GPS/GNSS Module (U-blox Neo-6M/8M compatible)."""
-    def __init__(self, mpn: str = "NEO-6M"):
-        super().__init__(f"GPS_{mpn}")
-        self.gps = self.add(Component(mpn))
-        self.vcc = Net("VCC")
-        self.gnd = Net("GND")
-        self.tx = Net("TX")
-        self.rx = Net("RX")
+    """GNSS receiver module chosen by the design (e.g. NEO-6M, NEO-M8N, L76)."""
 
-        # Data-driven mapping: resolves VCC/GND/TX/RX via semantic logic
-        self.gps["VCC"] += self.vcc
-        self.gps["GND"] += self.gnd
-        self.gps["TX"] += self.tx
-        self.gps["RX"] += self.rx
+    def __init__(self, part: str, *, pin_map=None):
+        super().__init__(f"GPS_{part}")
+        self.gps = self.add(Component(part))
+        self.ic = self.gps
+        _wire_supply_and_bus(self, "UART", pin_map)
 
-        self.power = self.declare_interface("power", self.vcc, self.gnd)
-        self.uart = self.declare_interface("uart", tx=self.tx, rx=self.rx)
+
 
 
 class HumiditySensor(Module, _ParametricMixin):
-    """Parametric Humidity + Temperature Sensor."""
+    """Humidity / temperature sensor chosen by the design (e.g. SHT30, HDC1080)."""
 
-    def __init__(self, interface: str = "I2C", **kwargs):
+    def __init__(self, part: str, interface: str = "I2C", *, pin_map=None, **kwargs):
         super().__init__("HUMIDITY")
-        db = Component.db
-        comp_data = db.get_component("SHT30") # example
-        self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
+        self.ic = self.add(Component(part, **kwargs))
         self.ic.lib = "Sensor_Humidity"
+        _wire_supply_and_bus(self, interface, pin_map)
+
+
 
 
 class HallEffectSensor(Module, _ParametricMixin):
     """Parametric Hall Effect Sensor (Magnetic)."""
 
     def __init__(self, type: str = "switch", **kwargs):
-        super().__init__("HALL")
+        raise NotImplementedError(
+            "HallEffectSensor has no implementation yet (it used to return an empty module). Select a part "
+            "with Component(\"<part>\") and wire it with openhac.core.pin_roles.connect_role."
+        )
         # Logic to search sensors_magnetic
 
 
@@ -242,47 +228,37 @@ class CurrentSensor(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: ACS758 (Hall), INA219 (Shunt I2C)
-            generic_name = "ACS758LCB-100B" if type == "hall" else "INA219"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
 
+        pin_map = kwargs.pop("pin_map", None)
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Sensor_Current"
 
         # Common interfaces
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         
-        # Mapping for ACS758 style Hall sensors
-        if "ACS758" in comp_data["generic_name"]:
-            self.ic["1"] += self.vcc
-            self.ic["2"] += self.gnd
-            self.out = Net("VOUT")
-            self.ic["3"] += self.out
-            self.ip_pos = Net("IP_POS")
-            self.ip_neg = Net("IP_NEG")
-            self.ic["4"] += self.ip_pos
-            self.ic["5"] += self.ip_neg
-        else:
-            # Fallback/Generic mapping
-            try:
-                self.ic["VCC"] += self.vcc
-                self.ic["GND"] += self.gnd
-            except KeyError:
-                pass
+        # By pin function from the part's pinout (was: numbers keyed on "ACS758" in the name,
+        # and a silent ``except KeyError: pass`` for every other part).
+        connect_role(self.ic, "VCC", self.vcc, pin_map=pin_map)
+        connect_role(self.ic, "GND", self.gnd, pin_map=pin_map)
+        if role_pins(self.ic, "IP_POS", pin_map=pin_map, required=False):
+            self.ip_pos = Net.fresh(f"{self.name}_IP_POS")
+            self.ip_neg = Net.fresh(f"{self.name}_IP_NEG")
+            connect_role(self.ic, "IP_POS", self.ip_pos, pin_map=pin_map)
+            connect_role(self.ic, "IP_NEG", self.ip_neg, pin_map=pin_map)
+        if interface == "Analog":
+            self.out = Net.fresh(f"{self.name}_VOUT")
+            connect_role(self.ic, "OUT", self.out, pin_map=pin_map)
 
         self.power = self.declare_interface("power", vcc=self.vcc, gnd=self.gnd)
         if interface == "Analog":
-            out_pin = getattr(self, "out", None) or self.ic["OUT"]
-            self.v_out = self.declare_interface("v_out", vout=out_pin)
+            self.v_out = self.declare_interface("v_out", vout=self.out)
         elif interface == "I2C":
             self.i2c = self.declare_interface("i2c", scl=self.ic["SCL"], sda=self.ic["SDA"])
 
@@ -291,18 +267,27 @@ class GasSensor(Module, _ParametricMixin):
     """Parametric Gas/VOC Sensor."""
 
     def __init__(self, gas_type: str = "CO2", **kwargs):
-        super().__init__(f"GAS_{gas_type}")
+        raise NotImplementedError(
+            "GasSensor has no implementation yet (it used to return an empty module). Select a part "
+            "with Component(\"<part>\") and wire it with openhac.core.pin_roles.connect_role."
+        )
 
 
 class LightSensor(Module, _ParametricMixin):
     """Parametric Ambient Light Sensor."""
 
     def __init__(self, **kwargs):
-        super().__init__("LIGHT")
+        raise NotImplementedError(
+            "LightSensor has no implementation yet (it used to return an empty module). Select a part "
+            "with Component(\"<part>\") and wire it with openhac.core.pin_roles.connect_role."
+        )
 
 
 class ProximitySensor(Module, _ParametricMixin):
     """Parametric Proximity/Distance Sensor."""
 
     def __init__(self, technology: str = "IR", **kwargs):
-        super().__init__(f"PROX_{technology}")
+        raise NotImplementedError(
+            "ProximitySensor has no implementation yet (it used to return an empty module). Select a part "
+            "with Component(\"<part>\") and wire it with openhac.core.pin_roles.connect_role."
+        )

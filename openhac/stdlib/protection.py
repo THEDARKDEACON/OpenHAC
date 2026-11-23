@@ -7,6 +7,7 @@ Fuse and ESD protection logic.
 from openhac.core.base import Component, Module
 from openhac.stdlib.passives import _ParametricMixin
 from openhac.core.net import Net
+from openhac.core.pin_roles import connect_role, connect_two_terminal
 
 
 class Fuse(Module, _ParametricMixin):
@@ -52,8 +53,8 @@ class Fuse(Module, _ParametricMixin):
         self._comp = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
 
         # Fuses are 2-pin series devices
-        self.p1 = Net(f"{name}_1")
-        self.p2 = Net(f"{name}_2")
+        self.p1 = Net.fresh(f"{name}_1")
+        self.p2 = Net.fresh(f"{name}_2")
         self._comp["1"] += self.p1
         self._comp["2"] += self.p2
 
@@ -95,15 +96,18 @@ class ESDSafeSignal(Module, _ParametricMixin):
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
 
+        pin_map = kwargs.pop("pin_map", None)
         self._comp = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
 
-        # TVS diodes connect between Signal and GND
-        self.signal = Net(f"{name}_SIG")
-        self.gnd = Net(f"{name}_GND")
-        
-        # Standard pinout: 1=Signal, 2=GND (varies by package but JIT/DB handles mapping)
-        self._comp["1"] += self.signal
-        self._comp["2"] += self.gnd
+        # TVS between the protected line and ground. Unidirectional: cathode to the line,
+        # anode to GND (by role). Bidirectional parts are symmetric.
+        self.signal = Net.fresh(f"{name}_SIG")
+        self.gnd = Net("GND")
+        if bidirectional:
+            connect_two_terminal(self._comp, self.signal, self.gnd, pin_map=pin_map)
+        else:
+            connect_role(self._comp, "CATHODE", self.signal, pin_map=pin_map)
+            connect_role(self._comp, "ANODE", self.gnd, pin_map=pin_map)
 
 
 class IdealDiodeController(Module, _ParametricMixin):
@@ -131,13 +135,9 @@ class IdealDiodeController(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            generic_name = "LM74700" # common example
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -148,8 +148,8 @@ class IdealDiodeController(Module, _ParametricMixin):
         # Add the external MOSFET (P-Channel for high-side)
         self.mos = self.add(MOSFET(type="p", v_ds=voltage*1.5, i_d=current*1.2))
 
-        self.vin = Net("VIN")
-        self.vout = Net("VOUT")
+        self.vin = Net.fresh(f"{self.name}_VIN")
+        self.vout = Net.fresh(f"{self.name}_VOUT")
         self.gnd = Net("GND")
 
         # Wiring: [VIN] -> [MOS Source] | [MOS Drain] -> [VOUT]
@@ -200,8 +200,8 @@ class Varistor(Module, _ParametricMixin):
         self.mov = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.mov.lib = "Device"
 
-        self.p1 = Net("P1")
-        self.p2 = Net("P2")
+        self.p1 = Net.fresh(f"{self.name}_P1")
+        self.p2 = Net.fresh(f"{self.name}_P2")
         self.mov["1"] += self.p1
         self.mov["2"] += self.p2
 
@@ -242,8 +242,8 @@ class GDT(Module, _ParametricMixin):
         self.gdt = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.gdt.lib = "Device"
 
-        self.p1 = Net("P1")
-        self.p2 = Net("P2")
+        self.p1 = Net.fresh(f"{self.name}_P1")
+        self.p2 = Net.fresh(f"{self.name}_P2")
         self.gdt["1"] += self.p1
         self.gdt["2"] += self.p2
 
@@ -270,14 +270,9 @@ class ThermalSwitch(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: TMP302
-            generic_name = "TMP302"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -285,9 +280,9 @@ class ThermalSwitch(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Sensor_Temperature"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        self.trip = Net("TRIP")
+        self.trip = Net.fresh(f"{self.name}_TRIP")
         
         self.ic["VCC"] += self.vcc
         self.ic["GND"] += self.gnd

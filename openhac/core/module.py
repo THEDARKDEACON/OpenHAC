@@ -15,7 +15,7 @@ from openhac.core.exceptions import InterfaceNotFoundError, ModulePropertyError
 from openhac.core.interface import Interface
 
 if TYPE_CHECKING:
-    from openhac.core.base import Component
+    pass
 
 logger = logging.getLogger("openhac.core")
 
@@ -34,7 +34,14 @@ def _is_production_mode(host_board=None) -> bool:
 class Module:
     """A logical block (power, compute, sensors, …) that owns components."""
 
-    def __init__(self, name=None, *, schematic_sheet: str | None = None, schematic_flow: str | None = None):
+    def __init__(
+        self,
+        name=None,
+        *,
+        schematic_sheet: str | None = None,
+        schematic_flow: str | None = None,
+        artwork_role: str | None = None,
+    ):
         self.name = name or self.__class__.__name__
         self.components: list = []
         self.components_by_name: dict[str, Any] = {}
@@ -52,10 +59,16 @@ class Module:
         )
         flow = str(schematic_flow).strip().lower() if schematic_flow else None
         self.schematic_flow: str | None = flow or None
+        #: PRO-020: ``auto`` (regenerate artwork) or ``hand`` (keep KiCad pose/wires on merge).
+        role = str(artwork_role).strip().lower() if artwork_role else None
+        if role is not None and role not in ("auto", "hand"):
+            raise ValueError(f"artwork_role must be auto|hand, got {artwork_role!r}")
+        self.artwork_role: str | None = role
 
         # Physics / ERC / DRC properties
-        self.max_current_draw_ma = 0.0
-        self.source_current_max_ma = 0.0
+        #: Total draw (mA), or per-rail ``{rail: mA}`` once :meth:`draws_from` is used.
+        self.max_current_draw_ma: float | dict[str, float] = 0.0
+        self.source_current_max_ma: float | dict[str, float] = 0.0
         #: Optional extra draw (mA) attributed to named rails for converters / loss (PWR-002 hook).
         self.extra_input_draw_by_rail_ma: dict[str, float] = {}
         self.layout_zone = None
@@ -114,10 +127,23 @@ class Module:
         if not key:
             raise ValueError("draws_from requires a rail name")
         cur = self.max_current_draw_ma
-        if not isinstance(cur, dict):
-            self.max_current_draw_ma = {}
-            cur = self.max_current_draw_ma
-        cur[key] = float(cur.get(key, 0.0) or 0.0) + draw_ma
+        if isinstance(cur, dict):
+            cur[key] = float(cur.get(key, 0.0) or 0.0) + draw_ma
+            return self
+        if cur:
+            # A scalar budget set earlier is not tied to a rail; replacing it with a dict
+            # used to drop it from the power budget. Keep it and record the rail draw beside it.
+            logger.warning(
+                "Module %r: max_current_draw_ma=%s mA is not assigned to a rail; keeping it and "
+                "recording draws_from(%r) separately.",
+                self.name,
+                cur,
+                key,
+            )
+            extra = self.extra_input_draw_by_rail_ma
+            extra[key] = float(extra.get(key, 0.0) or 0.0) + draw_ma
+            return self
+        self.max_current_draw_ma = {key: draw_ma}
         return self
 
     def add_testpoint(self, net, *, footprint: str = "TestPoint:TestPoint_Pad_D1.5mm"):
@@ -145,6 +171,33 @@ class Module:
                 if _is_production_mode(getattr(self, "_openhac_host_board", None)):
                     raise ModulePropertyError(
                         f"Failed setting schematic sheet {sheet_name!r} on {item!r}: {e}"
+                    ) from e
+        return self
+
+    def set_artwork_role(self, role: str | None) -> Module:
+        """PRO-020: ``auto`` regenerates artwork; ``hand`` keeps KiCad pose on overlay merge."""
+        if role is None or not str(role).strip():
+            self.artwork_role = None
+        else:
+            r = str(role).strip().lower()
+            if r not in ("auto", "hand"):
+                raise ValueError(f"artwork_role must be auto|hand, got {role!r}")
+            self.artwork_role = r
+        for item in self.components:
+            try:
+                p = getattr(item, "part", None) or (
+                    item if hasattr(item, "fields") else None
+                )
+                if p is not None and hasattr(p, "fields") and isinstance(p.fields, dict):
+                    if self.artwork_role:
+                        p.fields["OpenHaC_ArtworkRole"] = self.artwork_role
+                    else:
+                        p.fields.pop("OpenHaC_ArtworkRole", None)
+            except Exception as e:
+                logger.warning("Failed setting artwork_role %r on %r: %s", role, item, e)
+                if _is_production_mode(getattr(self, "_openhac_host_board", None)):
+                    raise ModulePropertyError(
+                        f"Failed setting artwork_role {role!r} on {item!r}: {e}"
                     ) from e
         return self
 
@@ -211,6 +264,9 @@ class Module:
                     sheet = getattr(self, "schematic_sheet", None)
                     if sheet:
                         p.fields.setdefault("OpenHaC_SchSheet", str(sheet))
+                    role = getattr(self, "artwork_role", None)
+                    if role:
+                        p.fields.setdefault("OpenHaC_ArtworkRole", str(role))
             except Exception as e:
                 logger.warning("Failed setting module fields on component %r in %r: %s", component, self.name, e)
                 if _is_production_mode(getattr(self, "_openhac_host_board", None)):
@@ -436,7 +492,7 @@ class Module:
             except KeyError:
                 raise InterfaceNotFoundError(
                     f"Interface '{name}' is not registered on module '{self.name}'."
-                )
+                ) from None
 
     def __getitem__(self, key):
         """Allow subscripting the module to access pins of its internal components.

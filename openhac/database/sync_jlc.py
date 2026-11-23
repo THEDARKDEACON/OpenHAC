@@ -10,11 +10,9 @@ import json
 import logging
 import os
 import re
-import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Iterable
 
 from openhac.core.dotenv_load import load_repo_dotenv
 
@@ -140,10 +138,7 @@ def _format_inductance(l: float) -> str:
     return f"{int(v)}nH" if v == int(v) else f"{v:.1f}nH"
 
 
-import json
 import logging
-import os
-from pathlib import Path
 
 logger = logging.getLogger("openhac.database.sync_jlc")
 
@@ -315,17 +310,16 @@ def _package_to_footprint(
             candidate = f"Sensor:Sensor_{pkg}"
     elif category == "connectors":
         # Try to extract pin count, e.g. "1x04" or just assume a fallback based on hints
+        # Only headers whose package string states pitch and pin count map to a library
+        # footprint. USB-C and other receptacles differ per manufacturer part, so they come
+        # from the part's own CAD (EasyEDA / overlay), never one fixed receptacle footprint.
         import re
         m = re.search(r"(\d+)", pkg)
-        pins = int(m.group(1)) if m else 4
-        if "2.54" in pkg:
+        pins = int(m.group(1)) if m else None
+        if pins and "2.54" in pkg:
             candidate = f"Connector_PinHeader_2.54mm:PinHeader_1x{pins:02d}_P2.54mm_Vertical"
-        elif "1.27" in pkg:
+        elif pins and "1.27" in pkg:
             candidate = f"Connector_PinHeader_1.27mm:PinHeader_1x{pins:02d}_P1.27mm_Vertical"
-        elif "USB-C" in pkg or "USBC" in pkg:
-            candidate = "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
-        else:
-            candidate = f"Connector:Connector_{pkg}"
     elif category == "flash":
         if "SOIC" in pkg or "SOP" in pkg:
             candidate = f"Package_SO:{pkg}"
@@ -355,18 +349,11 @@ def _package_to_footprint(
                 extra_fields["model_3d_license"] = "EasyEDA"
             return str(fp_id)
 
-    # 4. Generic Fallback
+    # 4. Unknown: no footprint. The old fallbacks returned guesses (Package_QFP:Generic_QFP for
+    # any MCU, a 2-pin header for any connector, SOIC-8 for any flash, or the raw package
+    # string); an empty footprint fails the build visibly (FAB-003 / PCB parity) instead.
     _warn_unknown_package(pkg, category)
-    if category == "microcontrollers":
-        return "Package_QFP:Generic_QFP"
-    if category == "connectors":
-        return "Connector_Generic:Conn_01x02"
-    if category == "flash":
-        return "Package_SO:SOIC-8"
-    if category == "switches":
-        return "Button_Switch_SMD:SW_Push"
-
-    return pkg
+    return ""
 
 
 def _diode_kicad_symbol(item: dict) -> str:

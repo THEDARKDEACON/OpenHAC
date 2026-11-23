@@ -36,14 +36,9 @@ class FlashMemory(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: W25Q64 (64-Mbit SPI)
-            generic_name = f"W25Q{size_mb}"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -53,7 +48,7 @@ class FlashMemory(Module, _ParametricMixin):
 
         self.c_vcc = self.add(Capacitor(value="100nF", package="0402"))
         
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         
         self.ic["VCC"] += self.vcc, self.c_vcc.p1
@@ -84,14 +79,9 @@ class EEPROM(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: 24LC256 (256-kbit I2C)
-            generic_name = f"24LC{size_kb}"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -99,7 +89,7 @@ class EEPROM(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Memory_EEPROM"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         
         self.ic["VCC"] += self.vcc
@@ -169,14 +159,9 @@ class EEPROM_I2C(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: 24LC256
-            generic_name = f"24LC{size_kb}" if size_kb in (32, 64, 128, 256, 512) else "24LC256"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -184,10 +169,10 @@ class EEPROM_I2C(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Memory_EEPROM"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        self.scl = Net("SCL")
-        self.sda = Net("SDA")
+        self.scl = Net.fresh(f"{self.name}_SCL")
+        self.sda = Net.fresh(f"{self.name}_SDA")
         
         # Standard 24xx pinout
         try:

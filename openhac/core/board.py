@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from openhac.core.net import Net, Bus
+from openhac.core.net import Net, Bus  # noqa: F401 — public re-export
 from .base import Module, UnconnectedInterfaceError
 
 logger = logging.getLogger("openhac.board")
@@ -78,6 +78,11 @@ class Board:
         # Board outline size. If unspecified (None), compile may auto-size later
         # once module bboxes are refined (before Z3 placement / pcbnew layout).
         self._size_mm_unspecified: bool = size_mm is None
+        #: The outline the user wrote (``size_mm`` is rewritten by floorplanning and autosize).
+        #: Layout keeps parts inside it and only grows it, with a warning, when they cannot fit.
+        self._declared_size_mm: tuple[float, float] | None = (
+            None if size_mm is None else (float(size_mm[0]), float(size_mm[1]))
+        )
         self.size_mm: tuple[float, float] = (
             # Use a tiny positive placeholder to avoid early DRC failures before autosize runs.
             (1.0, 1.0) if size_mm is None else (float(size_mm[0]), float(size_mm[1]))
@@ -206,6 +211,8 @@ class Board:
         self._copper_pour_intents: list[dict] = []
         #: Mounting hole intent (PCB-010): ``x_mm``, ``y_mm``, ``diameter_mm``, optional ``note``.
         self._mounting_hole_intents: list[dict] = []
+        #: Footprints pinned by :meth:`place_at`: ``{"part", "x_mm", "y_mm", "rotation_deg"}``.
+        self._fixed_part_intents: list[dict] = []
         #: External DFM checklist paths (MFG-004): ``path``, ``role``, optional ``documentation_note``.
         self._dfm_references: list[dict] = []
         #: Optional net roles for documentation / manifest (SIG-006): list of ``{"net", "role"}``.
@@ -235,12 +242,24 @@ class Board:
         self._rail_conversions: list[dict] = []
         #: Callables ``fn(board) -> list[str]`` appended to ERC violations (SCH-005).
         self._erc_hooks: list = []
-        #: Net names that must not be autorouted (PCB-007); when non-empty, :meth:`compile` skips FreeRouting.
+        #: Net names that must not be autorouted (PCB-007 / PRO-001); FreeRouting still runs for other nets (PRO-002).
         self._no_autoroute_net_names: list[str] = []
-        #: High-current net annotations for IPC-2152 netclasses / pours: ``net_name → {current_a, …}``.
+        #: PRO-001: net name → route role (``autoroute_ok`` / ``manual`` / ``critical``).
+        self._net_route_roles: dict[str, str] = {}
+        #: PRO-003: last autoroute backend path (``freerouting`` / ``unrouted`` / ``skipped`` / ``dsn_only``).
+        self._last_autoroute_path: str | None = None
+        #: High-current net annotations for IPC-2221 netclasses / pours: ``net_name → {current_a, …}``.
         self._high_current_nets: dict[str, dict] = {}
+        #: Ambient temperature (°C) for thermal / IPC current-capacity context (CTX-001).
+        self.ambient_c: float = (
+            float(ambient_operating_temp_c) if ambient_operating_temp_c is not None else 25.0
+        )
+        #: Rule waivers recorded via :meth:`waive` (rule_id / reason / optional nets).
+        self._waivers: list[dict] = []
         #: If set, DRC IPC check uses this as the design minimum trace width (mm) instead of the global default.
         self.min_trace_width_mm: float | None = None
+        #: Alias used by Specctra leftover-class fab floor (mm); falls back to :attr:`min_trace_width_mm`.
+        self.min_track_width_mm: float | None = None
         #: If set, :func:`run_drc` fails when the BOM/SKiDL graph has more than this many **Extended** JLC
         #: assembly-class line items (``JLC_Class`` field, case-insensitive) — LIB-005 optional policy.
         self.max_jlc_extended_parts: int | None = max_jlc_extended_parts
@@ -273,9 +292,19 @@ class Board:
         else:
             self.power_net_prefixes = ()
         self.variant: str | None = str(variant).strip() if variant else None
+        #: Assembler profile name or JSON path (openhac/assembler_profiles); drives part-class
+        #: preference in catalog search and the assembly export. None = assembler-neutral.
+        self.assembler: str | None = None
         self._power_tree = None
         self._declared_testpoints: list[str] = []
-        self._testpoint_module = None
+        self._testpoint_module: Module | None = None
+        # Intent records and compile stamps (previously created lazily / by setattr).
+        self._diff_pairs: list[dict] = []
+        self._controlled_impedance: list[dict] = []
+        self._fiducial_intents: list[dict] = []
+        self._electrical_context: Any = None
+        self._lock_path: str | None = None
+        self._last_eco_path: str | None = None
         self._require_testpoints: bool = False
         self._require_lock: bool = False
         self._placement_intent: bool = False
@@ -320,6 +349,13 @@ class Board:
         for m in modules:
             if hasattr(m, "set_schematic_sheet"):
                 m.set_schematic_sheet(sheet_name)
+        return self
+
+    def set_artwork_role(self, role: str, *modules) -> "Board":
+        """PRO-020: mark modules as ``auto`` or ``hand`` for LIVE overlay merge."""
+        for m in modules:
+            if hasattr(m, "set_artwork_role"):
+                m.set_artwork_role(role)
         return self
 
     def declare_spice_rail(self, net, voltage_v: float):
@@ -556,13 +592,38 @@ class Board:
         self._stackup_references.append(rec)
         return path
 
-    def declare_no_autoroute_net(self, net):
-        """Mark *net* as off-limits to OpenHaC FreeRouting (PCB-007); compile skips autoroute if any are set."""
-        self._no_autoroute_net_names.append(str(getattr(net, "name", net)))
+    def declare_net_route_role(self, net, role: str):
+        """PRO-001: set route role for *net* (``autoroute_ok`` / ``manual`` / ``critical``).
+
+        ``manual`` and ``critical`` join the no-autoroute set (PRO-002: FreeRouting excludes them
+        but still routes other nets). ``autoroute_ok`` clears a prior lock for that net name.
+        """
+        name = str(getattr(net, "name", net)).strip()
+        if not name:
+            return net
+        r = str(role or "").strip().lower()
+        if r not in ("autoroute_ok", "manual", "critical"):
+            raise ValueError(
+                f"declare_net_route_role: role must be autoroute_ok|manual|critical, got {role!r}"
+            )
+        self._net_route_roles[name] = r
+        if r in ("manual", "critical"):
+            if name not in self._no_autoroute_net_names:
+                self._no_autoroute_net_names.append(name)
+        else:
+            self._no_autoroute_net_names = [n for n in self._no_autoroute_net_names if n != name]
         return net
 
+    def declare_no_autoroute_net(self, net):
+        """Mark *net* as off-limits to OpenHaC FreeRouting (PCB-007 / PRO-001 ``manual``).
+
+        FreeRouting still runs for other nets (PRO-002); blocked nets are excluded via DSN
+        marking and post-import strip.
+        """
+        return self.declare_net_route_role(net, "manual")
+
     def set_net_current(self, net, current_a: float, *, note: str | None = None):
-        """Annotate *net* with load current (A) for IPC-2152 netclasses → FreeRouting DSN widths."""
+        """Annotate *net* with load current (A) for IPC-2221 netclasses → FreeRouting DSN widths."""
         name = str(getattr(net, "name", net))
         amps = float(current_a)
         rec: dict = {"current_a": amps}
@@ -576,6 +637,94 @@ class Board:
             pass
         return net
 
+    def declare_diff_pair(
+        self,
+        a,
+        b,
+        *,
+        zdiff: float = 90.0,
+        length_match_mm: float = 0.1,
+        name: str | None = None,
+    ):
+        """SIG-011: declare a differential pair for impedance / length-match intent."""
+        rec = {
+            "name": name or f"{getattr(a, 'name', a)}_{getattr(b, 'name', b)}",
+            "a": str(getattr(a, "name", a)),
+            "b": str(getattr(b, "name", b)),
+            "pos": str(getattr(a, "name", a)),
+            "neg": str(getattr(b, "name", b)),
+            "zdiff": float(zdiff),
+            "length_match_mm": float(length_match_mm),
+        }
+        self._diff_pairs.append(rec)
+        return rec
+
+    def declare_controlled_impedance(self, *nets, z0: float = 50.0, geometry: str = "microstrip"):
+        """SIG-010: declare single-ended controlled-impedance nets."""
+        rec = {
+            "nets": [str(getattr(n, "name", n)) for n in nets],
+            "z0": float(z0),
+            "geometry": str(geometry),
+        }
+        self._controlled_impedance.append(rec)
+        return rec
+
+    def add_fiducials(
+        self,
+        *,
+        count: int = 3,
+        inset_mm: float = 5.0,
+        local_for_fine_pitch: bool = True,
+    ):
+        """FAB-068: record global (and optional local) fiducial intents."""
+        w, h = (getattr(self, "size_mm", None) or getattr(self, "size", None) or (100, 80))[:2]
+        # Three corners by default (JLCPCB-style).
+        pts = [
+            (inset_mm, inset_mm),
+            (float(w) - inset_mm, inset_mm),
+            (inset_mm, float(h) - inset_mm),
+        ]
+        for i, (x, y) in enumerate(pts[: max(1, int(count))]):
+            self._fiducial_intents.append(
+                {"kind": "global", "x_mm": x, "y_mm": y, "index": i}
+            )
+        if local_for_fine_pitch:
+            self._fiducial_intents.append(
+                {"kind": "local_policy", "for": "fine_pitch", "enabled": True}
+            )
+        return list(self._fiducial_intents)
+
+    def waive(
+        self, rule_id: str, reason: str, nets: list[str] | tuple[str, ...] | None = None
+    ) -> "Board":
+        """Record a named fabrication / quality-gate waiver (FAB-062)."""
+        rid = str(rule_id or "").strip()
+        if not rid:
+            raise ValueError("waive() requires a non-empty rule_id")
+        why = str(reason or "").strip()
+        if not why:
+            raise ValueError(f"waive({rid!r}) requires a non-empty reason")
+        if not hasattr(self, "_waivers") or self._waivers is None:
+            self._waivers = []
+        self._waivers.append(
+            {
+                "rule_id": rid,
+                "reason": why,
+                "nets": [str(n).strip() for n in (nets or []) if str(n).strip()],
+            }
+        )
+        return self
+
+    def has_waiver(self, rule_id: str) -> bool:
+        """Return True if :meth:`waive` was called for *rule_id*."""
+        rid = str(rule_id or "").strip()
+        if not rid:
+            return False
+        for w in getattr(self, "_waivers", None) or []:
+            if isinstance(w, dict) and str(w.get("rule_id") or "").strip() == rid:
+                return True
+        return False
+
     def declare_fanout_intent(self, *nets, note: str | None = None, package: str | None = None):
         """ABC-028: declare BGA/dense fanout nets for handoff + autoroute exclusion."""
         names = [str(getattr(n, "name", n)) for n in nets]
@@ -588,6 +737,7 @@ class Board:
         for n in names:
             if n not in self._no_autoroute_net_names:
                 self._no_autoroute_net_names.append(n)
+            self._net_route_roles.setdefault(n, "critical")
         return rec
 
     def declare_length_match_intent(self, name: str, *nets, tolerance_mm: float | None = None):
@@ -629,6 +779,28 @@ class Board:
             }
         )
         return net
+
+    def place_at(self, part, x_mm: float, y_mm: float, rotation_deg: float = 0.0) -> dict:
+        """Pin a part's footprint origin to board coordinates (mm from the top-left corner of
+        the declared outline, y down) at *rotation_deg* (KiCad orientation, counter-clockwise).
+
+        For mechanical fits the layout must not choose: shield headers, connectors that line
+        up with an enclosure, an LED under a light pipe. The footprint is placed there and
+        locked; automatic placement works around it. Needs ``Board(size_mm=...)``: an outline
+        sized to fit the parts has no fixed origin to measure from.
+        """
+        size = getattr(self, "_declared_size_mm", None)
+        if size is None:
+            raise ValueError("place_at needs a declared outline: Board(size_mm=(w, h)).")
+        target = getattr(part, "part", None) or part
+        if not hasattr(target, "pins") and not hasattr(target, "ref"):
+            raise TypeError(f"place_at expects a component or part, got {type(part).__name__}")
+        w, h = size
+        if not (0.0 <= float(x_mm) <= w and 0.0 <= float(y_mm) <= h):
+            raise ValueError(f"place_at ({x_mm}, {y_mm}) mm is outside the {w} x {h} mm outline.")
+        rec = {"part": target, "x_mm": float(x_mm), "y_mm": float(y_mm), "rotation_deg": float(rotation_deg) % 360.0}
+        self._fixed_part_intents = [r for r in self._fixed_part_intents if r["part"] is not target] + [rec]
+        return rec
 
     def declare_mounting_hole(self, x_mm: float, y_mm: float, diameter_mm: float, *, note: str | None = None):
         """Record mechanical hole intent for fab drawing / KiCad (PCB-010); no geometry emitted yet."""
@@ -902,6 +1074,7 @@ class Board:
         require_testpoints: bool = False,
         variant: str | None = None,
         target_kicad: int | str | None = None,
+        allow_incomplete_pcb: bool = False,
     ):
         if target_kicad is not None:
             from openhac.core.kicad_version import resolve_target_kicad_version
@@ -912,26 +1085,11 @@ class Board:
             kicad_sch_erc = True
         if variant is not None:
             self.set_variant(variant)
-        if require_testpoints or os.environ.get("OPENHAC_REQUIRE_TESTPOINTS", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
+        if require_testpoints:
             self._require_testpoints = True
-        if require_lock or os.environ.get("OPENHAC_REQUIRE_LOCK", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
+        if require_lock:
             self._require_lock = True
-        if placement_intent or os.environ.get("OPENHAC_PLACEMENT_INTENT", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
+        if placement_intent:
             self._placement_intent = True
         from openhac.core.variant import apply_board_variant
         from openhac.core.power_tree import sync_spice_rails_from_power_tree
@@ -1010,6 +1168,7 @@ class Board:
                 lock_file=lock_file,
                 placement_intent=bool(self._placement_intent),
                 require_testpoints=bool(self._require_testpoints),
+                allow_incomplete_pcb=bool(allow_incomplete_pcb),
             )
             
             # Phase 3: Resolve Parametric Modules dynamically before generating the netlist
@@ -1023,11 +1182,7 @@ class Board:
             if max_attempts < 2 and str(getattr(self, "compile_goal", "") or "") == "fabrication":
                 if "max_attempts" not in (getattr(self, "quality_gates", None) or {}):
                     max_attempts = 2
-            profile = (
-                compile_profile
-                or os.environ.get("OPENHAC_COMPILE_PROFILE")
-                or ""
-            ).strip().lower()
+            profile = (compile_profile or "").strip().lower()
             prev_skip = os.environ.get("OPENHAC_SKIP_LAYOUT")
             try:
                 from openhac.compiler.kicad_artwork import attach_overlay_to_state
@@ -1121,13 +1276,6 @@ class Board:
         ):
             allow_beh = True
         req_vendor = bool(require_vendor_models) or bool(qg.get("require_vendor_models"))
-        if os.environ.get("OPENHAC_REQUIRE_VENDOR_MODELS", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
-            req_vendor = True
         if signoff:
             self.spice_signoff = True
             run_ngspice = True
@@ -1144,8 +1292,12 @@ class Board:
                 raise OpenHaCError(
                     "SPS-034: --require-vendor-models set but OPENHAC_SPICE_VENDOR_DIR is unset."
                 )
+            from openhac.compiler.compile_pipeline import groom_board_metadata
             from openhac.compiler.rule_check import ensure_power_flags, run_erc
 
+            # Same designators and net types as ``compile``, in the same order (groom, then
+            # power flags): the deck's U1 is the board's U1.
+            groom_board_metadata(self)
             ensure_power_flags(self)
             run_erc(self)
             from openhac.compiler.spice_gen import generate_spice, spice_circuit_parts
@@ -1240,8 +1392,35 @@ class Board:
                 raise
 
             if run_ngspice:
-                from openhac.compiler.ngspice_runner import parse_ngspice_op_voltages, run_ngspice_headless
+                from openhac.compiler.ngspice_runner import (
+                    floating_nodes_in_netlist,
+                    parse_ngspice_op_currents,
+                    parse_ngspice_op_voltages,
+                    run_ngspice_headless,
+                )
                 from openhac.compiler.spice_physics import assert_probe_window
+
+                # SPS-058: sign-off refuses floating nodes. Handoff may be electrically
+                # unsolvable by design (ICs without a model are left out, so e.g. a bus
+                # termination floats): warn, record, and let ngspice solve the rest through a
+                # 1 TOhm shunt on every node.
+                cir_text = Path(cir_path).read_text(encoding="utf-8", errors="replace")
+                floating = floating_nodes_in_netlist(cir_text)
+                audit["floating_nodes"] = floating
+                if floating and signoff:
+                    raise OpenHaCError(
+                        f"SPS-058: floating SPICE node(s) with no DC path to 0: {floating}"
+                    )
+                if floating:
+                    logger.warning(
+                        "SPS-058: floating SPICE node(s) with no DC path to 0: %s "
+                        "(handoff: solving with .options rshunt=1e12; values on these nodes are not meaningful)",
+                        floating,
+                    )
+                    lines = cir_text.splitlines()
+                    at = next((i + 1 for i, ln in enumerate(lines) if ln.lower().startswith(".options")), 1)
+                    lines.insert(at, ".options rshunt=1e12")
+                    Path(cir_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
                 lp = ngspice_log_path
                 if lp is None and output_dir is not None:
@@ -1251,10 +1430,14 @@ class Board:
                 text = Path(log_path).read_text(encoding="utf-8", errors="replace")
                 volts = parse_ngspice_op_voltages(text)
                 audit["op_voltages"] = volts
+                # SPS-061: feed currents/power into ElectricalContext consumers.
+                currents = parse_ngspice_op_currents(text)
+                audit["op_currents_a"] = currents
+                audit["device_power_w"] = {}
                 for pr in probes:
                     val = assert_probe_window(volts, str(pr["net"]), float(pr["vmin"]), float(pr["vmax"]))
                     audit["probes"].append({**pr, "value": val, "passed": True})
-            if run_model_benches and signoff:
+            if run_model_benches:
                 from openhac.compiler.spice_models import (
                     lookup_registry,
                     record_from_part_fields,
@@ -1264,6 +1447,7 @@ class Board:
 
                 work = Path(output_dir) if output_dir is not None else Path(cir_path).parent
                 seen_keys: set[str] = set()
+                audit.setdefault("skipped_benches", [])
                 for part in spice_circuit_parts()[1]:
                     ref = str(getattr(part, "refdes", None) or getattr(part, "ref", "") or "")
                     if spice_omit_reason(part, ref, island_names=island_names):
@@ -1291,6 +1475,22 @@ class Board:
                         }
                     )
                     if rec.kind == "vendor" and vendor_dir() is None:
+                        # SPS-053: missing vendor dir must fail sign-off; handoff audits the skip.
+                        skip_rec = {
+                            "generic_name": rec.generic_name,
+                            "mpn": rec.mpn,
+                            "kind": rec.kind,
+                            "reason": "OPENHAC_SPICE_VENDOR_DIR unset",
+                            "code": "SPS-053",
+                            "skipped": True,
+                        }
+                        if signoff:
+                            raise OpenHaCError(
+                                f"SPS-053: vendor model {key!r} requires OPENHAC_SPICE_VENDOR_DIR "
+                                "to run physics benches."
+                            )
+                        audit["skipped_benches"].append(skip_rec)
+                        audit["benches"].append(skip_rec)
                         continue
                     audit["benches"].extend(run_record_physics_checks(rec, work_dir=work))
             self._spice_signoff_audit = audit

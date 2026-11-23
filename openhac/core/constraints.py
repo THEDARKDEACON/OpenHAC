@@ -9,8 +9,8 @@ Compiles down to KiCad 8/9 custom rules (.kicad_dru) and FreeRouting DSN rules.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from openhac.ir.circuit_ir import ConstraintNode
 

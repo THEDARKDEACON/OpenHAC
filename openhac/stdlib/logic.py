@@ -36,14 +36,9 @@ class LevelShifter(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: TXB0104 (4-ch), TXB0108 (8-ch)
-            generic_name = f"TXB010{channels}" if channels in [4, 8] else "TXB0104"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -54,8 +49,8 @@ class LevelShifter(Module, _ParametricMixin):
         self.c_a = self.add(Capacitor(value="100nF", package="0402"))
         self.c_b = self.add(Capacitor(value="100nF", package="0402"))
 
-        self.va = Net("VA")
-        self.vb = Net("VB")
+        self.va = Net.fresh(f"{self.name}_VA")
+        self.vb = Net.fresh(f"{self.name}_VB")
         self.gnd = Net("GND")
 
         self.ic["VCCA"] += self.va, self.c_a.p1

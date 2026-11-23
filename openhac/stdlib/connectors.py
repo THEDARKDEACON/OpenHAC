@@ -7,6 +7,7 @@ Complex connectors like USB-C and SD slots that require supporting components.
 from openhac.core.base import Component, Module
 from openhac.stdlib.passives import _ParametricMixin, Resistor, Capacitor
 from openhac.core.net import Net
+from openhac.core.pin_roles import connect_role, connect_two_terminal
 
 
 class USB_C_Connector(Module, _ParametricMixin):
@@ -19,7 +20,7 @@ class USB_C_Connector(Module, _ParametricMixin):
     """
 
     def __init__(self, type: str = "sink", data: str = "2.0",
-                 package: str = None, **kwargs):
+                 package: str = None, *, rd_value: str = "5.1k", rd_package: str | None = None, **kwargs):
         super().__init__(f"USB_C_{type.upper()}")
 
         db = Component.db
@@ -33,49 +34,34 @@ class USB_C_Connector(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: HRO TYPE-C-31-M-12 (USB 2.0 Sink)
-            generic_name = "USB_C_Receptacle_USB2_Sink"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
 
+        pin_map = kwargs.pop("pin_map", None)
         self.conn = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
-        
+
         # Explicitly set library to fix symbol resolution issues
         self.conn.lib = "Connector_USB"
 
-        # Sink logic: CC1/CC2 must have 5.1k resistors to GND to request 5V from host
-        if type == "sink":
-            self.r_cc1 = self.add(Resistor(value="5.1k", package="0402"))
-            self.r_cc2 = self.add(Resistor(value="5.1k", package="0402"))
-            
-            self.gnd = Net("GND")
-            self.cc1 = Net("CC1")
-            self.cc2 = Net("CC2")
-            
-            self.r_cc1.p1 += self.cc1
-            self.r_cc1.p2 += self.gnd
-            self.r_cc2.p1 += self.cc2
-            self.r_cc2.p2 += self.gnd
-            
-            self.conn["CC1"] += self.cc1
-            self.conn["CC2"] += self.cc2
-            self.conn["GND"] += self.gnd
+        self.gnd = Net("GND")
+        self.vbus = Net.fresh(f"{self.name}_VBUS")
+        self.dm = Net.fresh(f"{self.name}_D-")
+        self.dp = Net.fresh(f"{self.name}_D+")
+        self.cc1 = Net.fresh(f"{self.name}_CC1")
+        self.cc2 = Net.fresh(f"{self.name}_CC2")
+        for role, net in (("GND", self.gnd), ("VBUS", self.vbus), ("USB_DN", self.dm),
+                          ("USB_DP", self.dp), ("CC1", self.cc1), ("CC2", self.cc2)):
+            connect_role(self.conn, role, net, pin_map=pin_map)
 
-        # Nets
-        self.vbus = Net("VBUS")
-        self.dm = Net("D-")
-        self.dp = Net("D+")
-        
-        self.conn["VBUS"] += self.vbus
-        self.conn["D-"] += self.dm
-        self.conn["D+"] += self.dp
+        # Sink: Rd = 5.1 kΩ from each CC to GND (USB Type-C spec) requests default power.
+        # (The previous code used Resistor.p1/.p2, which do not exist, so the module crashed.)
+        if type == "sink":
+            for cc in (self.cc1, self.cc2):
+                rd = self.add(Resistor(value=rd_value, package=rd_package) if rd_package
+                              else Resistor(value=rd_value))
+                connect_two_terminal(rd._comp, cc, self.gnd)
 
         self.power = self.declare_interface("power", self.vbus, self.gnd)
         self.usb2 = self.declare_interface("usb2", self.dp, self.dm)
@@ -89,7 +75,7 @@ class SD_Slot(Module, _ParametricMixin):
         package: Package code.
     """
 
-    def __init__(self, type: str = "micro", package: str = None, **kwargs):
+    def __init__(self, type: str = "micro", package: str = None, *, bypass: str = "10uF", **kwargs):
         super().__init__(f"SD_{type.upper()}")
 
         db = Component.db
@@ -103,13 +89,7 @@ class SD_Slot(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            generic_name = f"MicroSD_Slot"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -117,16 +97,16 @@ class SD_Slot(Module, _ParametricMixin):
         self.conn = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.conn.lib = "Connector"
 
-        # SD cards need decoupling
-        self.c_bypass = self.add(Capacitor(value="10uF", package="0603"))
-
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
-        
-        self.conn["VDD"] += self.vcc, self.c_bypass.p1
-        self.conn["VSS"] += self.gnd, self.c_bypass.p2
-
-        self.p_in = self.declare_interface("p_in", self.pin1, self.pin2, self.pin3, self.pin4)
+        connect_role(self.conn, "VCC", self.vcc)
+        connect_role(self.conn, "GND", self.gnd)
+        # Card supply bypass capacitor (value is a design choice; default per SD spec guidance).
+        self.c_bypass = self.add(Capacitor(value=bypass, package=None))
+        connect_two_terminal(self.c_bypass._comp, self.vcc, self.gnd)
+        # Signal pins (CMD/CLK/DAT0-3/CD) stay on self.conn for the design to connect;
+        # the previous interface referenced attributes that were never defined.
+        self.power = self.declare_interface("power", self.vcc, self.gnd)
 
 
 class DSub_Connector(Module, _ParametricMixin):
@@ -189,14 +169,9 @@ class TerminalBlock(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common part: Phoenix Contact style
-            generic_name = f"MKDS-3-{pins}"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)

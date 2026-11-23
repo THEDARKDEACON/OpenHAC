@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
 
 
 @dataclass
@@ -42,33 +41,11 @@ class Microstrip(TraceGeometry):
         super().__init__(impedance_ohms)
         self.length = length_mm
 
-    def _ipc2141_z0(self, w: float, h: float, t: float, er: float) -> float:
-        """Simplified IPC-2141 surface microstrip impedance calculation."""
-        # Z0 = (87 / sqrt(er + 1.41)) * ln(5.98 * h / (0.8 * w + t))
-        return (87.0 / math.sqrt(er + 1.41)) * math.log( (5.98 * h) / (0.8 * w + t) )
-
     def calculate_geometry(self, substrate: Substrate) -> None:
-        """Find the trace width `w` that yields the target impedance using binary search."""
-        low_w = 0.01  # 10 um
-        high_w = 20.0 # 20 mm
-        
-        target = self.impedance
-        h = substrate.h_mm
-        t = substrate.t_mm
-        er = substrate.er
-        
-        # Binary search for width (impedance decreases as width increases)
-        best_w = (low_w + high_w) / 2.0
-        for _ in range(50):
-            mid_w = (low_w + high_w) / 2.0
-            z0 = self._ipc2141_z0(mid_w, h, t, er)
-            if z0 > target:
-                low_w = mid_w
-            else:
-                high_w = mid_w
-            best_w = mid_w
-            
-        self.width_mm = best_w
+        """Solve the trace width for the target impedance (Hammerstad & Jensen, SIG-010)."""
+        from openhac.compiler.impedance import solve_microstrip_width_mm
+
+        self.width_mm = solve_microstrip_width_mm(self.impedance, substrate)
         
         # Generate simple rectangular polygon points for the trace
         hw = self.width_mm / 2.0
@@ -89,16 +66,18 @@ class CoplanarWaveguide(TraceGeometry):
         self.gap_mm = 0.2  # Clearance to coplanar ground
         
     def calculate_geometry(self, substrate: Substrate) -> None:
-        # Simplified placeholder for CPW calculation
-        # In reality, CPW requires elliptic integrals. We will use a naive approximation for the prototype.
-        self.width_mm = 0.8  # Stubbed
-        
+        """SIG-010: CPW width at a fixed gap (conformal mapping, exact elliptic integrals)."""
+        from openhac.compiler.impedance import solve_cpw_mm
+
+        d = solve_cpw_mm(self.impedance, substrate)
+        self.width_mm = float(d["width_mm"])
+        self.gap_mm = float(d["gap_mm"])
         hw = self.width_mm / 2.0
         self.points = [
             (0.0, -hw),
             (self.length, -hw),
             (self.length, hw),
-            (0.0, hw)
+            (0.0, hw),
         ]
 
 

@@ -104,3 +104,15 @@ class ERCMissingTerminationError(OpenHaCError):
 class ProtocolCompatibilityError(OpenHaCError):
     """Raised when connecting two protocols with incompatible signal interfaces."""
 
+
+
+class NetlistIntegrityError(OpenHaCError):
+    """Raised when the design graph cannot be represented without losing parts or nets.
+
+    Examples: two physical parts sharing a reference designator, or two distinct nets
+    sharing a name (KiCad would silently merge them).
+    """
+
+
+class IncompleteBoardError(OpenHaCError):
+    """Raised when the generated PCB is missing parts that are in the netlist."""

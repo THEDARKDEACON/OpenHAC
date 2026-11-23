@@ -1,6 +1,4 @@
 import logging
-import os
-import urllib.request
 from pathlib import Path
 from typing import Optional
 
@@ -43,13 +41,6 @@ def download_3d_model(sku: str, uuid: Optional[str] = None) -> Optional[str]:
             if cad_data and "3dmodel" in cad_data:
                 # EasyEDA cad_data contains '3dmodel' field which is often the UUID
                 uuid = cad_data.get("3dmodel")
-            elif cad_data and "footprint" in cad_data:
-                # Sometimes it is nested in footprint JSON string
-                import json
-                fp_data = json.loads(cad_data["footprint"])
-                # The 3D model UUID is often in the footer or a specific field
-                # For now, let easyeda2kicad handle the heavy lifting if we can't find it easily
-                pass
         except Exception as e:
             logger.debug("Failed to resolve 3D model UUID for %s: %s", sku, e)
 

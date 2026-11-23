@@ -7,6 +7,7 @@ Relays, Buzzers, and Motor Drivers.
 from openhac.core.base import Component, Module
 from openhac.stdlib.passives import _ParametricMixin
 from openhac.core.net import Net
+from openhac.core.pin_roles import PinRoleError, connect_two_terminal, role_pins
 
 
 class Relay(Module, _ParametricMixin):
@@ -49,6 +50,7 @@ class Relay(Module, _ParametricMixin):
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
 
+        pin_map = kwargs.pop("pin_map", None)
         self.relay = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.relay.lib = "Relay"
 
@@ -56,13 +58,19 @@ class Relay(Module, _ParametricMixin):
         self.diode = self.add(Diode(type="rectifier", v_r=coil_v*2, i_f=1.0))
 
         # Coil Nets
-        self.coil_pos = Net("COIL_POS")
-        self.coil_neg = Net("COIL_NEG")
+        self.coil_pos = Net.fresh(f"{self.name}_COIL_POS")
+        self.coil_neg = Net.fresh(f"{self.name}_COIL_NEG")
         
-        self.relay["COIL_1"] += self.coil_pos
-        self.relay["COIL_1"] += self.diode.cathode
-        self.relay["COIL_2"] += self.coil_neg
-        self.relay["COIL_2"] += self.diode.anode
+        coil = role_pins(self.relay, "COIL", pin_map=pin_map)
+        if len(coil) != 2:
+            raise PinRoleError(f"relay {comp_data.get('generic_name')}: expected 2 coil pins, found {len(coil)}")
+        # A '+'-marked coil pin (polarized / latching relays) takes the positive side.
+        coil.sort(key=lambda p: 0 if "+" in str(p.name) else 1)
+        coil[0] += self.coil_pos
+        coil[1] += self.coil_neg
+        # Flyback diode across the coil: cathode on the positive side.
+        self.coil_pos += self.diode.cathode
+        self.coil_neg += self.diode.anode
 
         self.coil = self.declare_interface("coil", self.coil_pos, self.coil_neg)
 
@@ -100,13 +108,14 @@ class Buzzer(Module, _ParametricMixin):
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
 
+        pin_map = kwargs.pop("pin_map", None)
         self.buzzer = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.buzzer.lib = "Device"
 
-        self.p1 = Net("P1")
-        self.p2 = Net("P2")
-        self.buzzer["1"] += self.p1
-        self.buzzer["2"] += self.p2
+        self.p1 = Net.fresh(f"{self.name}_P1")
+        self.p2 = Net.fresh(f"{self.name}_P2")
+        # Polarized transducers (+/- pins) are wired by role; plain 2-pin parts are symmetric.
+        connect_two_terminal(self.buzzer, self.p1, self.p2, pin_map=pin_map)
 
 
 class MotorDriver(Module, _ParametricMixin):
@@ -134,14 +143,9 @@ class MotorDriver(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: L298, DRV8833
-            generic_name = "DRV8833"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)

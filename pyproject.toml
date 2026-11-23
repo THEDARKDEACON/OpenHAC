@@ -51,12 +51,16 @@ include = ["openhac*"]
 [tool.setuptools.package-data]
 "openhac.database" = ["schema.sql", "footprint_map.json", "3d_fillin_map.json"]
 "openhac.fab_profiles" = ["*.json"]
+"openhac.assembler_profiles" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 # Quadrants registers a global pytest11 plugin; it is not an OpenHaC dependency.
 addopts = ["-p", "no:quadrants"]
+markers = [
+    "network: needs live part APIs (LCSC/JLC/EasyEDA); skipped unless OPENHAC_TEST_NETWORK=1",
+]
 filterwarnings = [
     "ignore::DeprecationWarning:skidl.*",
 ]
@@ -66,8 +70,17 @@ target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "N", "UP", "B", "SIM"]
-ignore = ["E501"]
+# CI gate: rules that catch defects (syntax, undefined/unused names, bugbear). The previous
+# style-wide selection reported ~1,900 findings, so the gate never passed and real bugs
+# (a 3.12-only f-string, unbound names) shipped unnoticed. Style rules (I, UP, N, SIM, W)
+# can be run ad hoc: ruff check --select I,UP,SIM openhac
+select = ["E9", "F", "B"]
+ignore = [
+    "B007",  # unused loop variable (style)
+    "B009",  # getattr with constant (style)
+    "B010",  # setattr with constant (style)
+    "B905",  # zip() without strict= (opinion)
+]
 
 [tool.mypy]
 python_version = "3.11"

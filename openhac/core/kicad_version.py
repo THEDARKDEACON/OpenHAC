@@ -148,7 +148,7 @@ def detect_kicad_version(*, force_refresh: bool = False) -> KiCadVersion | None:
         candidates = [
             Path(f"/usr/share/kicad{ver}"),
             Path(f"/usr/share/kicad/{ver}.0"),
-            Path(f"/Applications/KiCad/KiCad.app/Contents/SharedSupport"),
+            Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport"),
             Path(f"C:/Program Files/KiCad/{ver}.0"),
         ]
         for c in candidates:
@@ -237,18 +237,18 @@ def discover_kicad_asset_roots() -> list[Path]:
 
     # 2. Linux standard locations
     _add("/usr/share/kicad")
-    for v in (10, 9, 8, 7, 6):
-        _add(f"/usr/share/kicad{v}")
-        _add(f"/usr/share/kicad/{v}.0")
-        _add(Path.home() / f".local/share/kicad/{v}.0")
+    for ver in (10, 9, 8, 7, 6):
+        _add(f"/usr/share/kicad{ver}")
+        _add(f"/usr/share/kicad/{ver}.0")
+        _add(Path.home() / f".local/share/kicad/{ver}.0")
 
     # 3. macOS standard locations
     _add("/Applications/KiCad/KiCad.app/Contents/SharedSupport")
     _add(Path.home() / "Library/Application Support/kicad")
 
     # 4. Windows standard locations
-    for v in (10, 9, 8, 7, 6):
-        _add(f"C:/Program Files/KiCad/{v}.0/share/kicad")
+    for ver in (10, 9, 8, 7, 6):
+        _add(f"C:/Program Files/KiCad/{ver}.0/share/kicad")
 
     return roots
 

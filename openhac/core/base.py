@@ -6,12 +6,13 @@ re-exports them so ``from openhac.core.base import X`` continues to work.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
-import urllib.parse
+import urllib.request  # module-level: tests patch openhac.core.base.urllib.request.urlopen
 
-from openhac.core.part import Part, Pin
-from openhac.core.net import Net, Bus
+from openhac.core.part import Part, Pin  # noqa: F401 — public re-export
+from openhac.core.net import Net, Bus  # noqa: F401 — public re-export
 import openhac.core.circuit
 from openhac.database.db_manager import DatabaseManager
 from openhac.core.compile_context import get_compile_context
@@ -181,6 +182,15 @@ class Component:
             })
         """
         self.generic_name = generic_name
+        #: ``comp_data=`` authored by the design is authoritative; catalog refreshes may only
+        #: fill fields it left empty (see :meth:`refresh_from_db`). Dicts that are themselves
+        #: catalog rows (``id`` column) or live-lookup results (confidence key), as stdlib
+        #: helpers pass through, still take enrichment updates.
+        from openhac.database.lookup_meta import LOOKUP_CONFIDENCE_KEY as _CONF_KEY
+
+        self._comp_data_explicit = (
+            comp_data is not None and "id" not in comp_data and _CONF_KEY not in comp_data
+        )
         #: Set by :meth:`Module.add` / :meth:`Module.add_part`, or pass ``parent_module=`` so host
         #: :class:`~openhac.core.board.Board` strict flags apply during construction (LIB-003/004).
         self._owning_module: Module | None = parent_module
@@ -193,15 +203,8 @@ class Component:
             if not comp_data:
                 comp_data = self._live_lookup(generic_name)
             if not comp_data:
-                # Try to dynamically infer pin count from standard naming conventions
-                if not pins:
-                    import re
-                    match = re.search(r"(\d+)PIN", generic_name.upper())
-                    if match:
-                        pin_count = int(match.group(1))
-                        pins = {str(i): (f"P{i}", "passive") for i in range(1, pin_count + 1)}
-
-                # If pins provided explicitly or inferred, create minimal component record
+                # Design-defined part: only the pins the design states (no pin count parsed
+                # from names like "CONN_24PIN", no footprint guessed from the pin count).
                 if pins:
                     comp_data = self._create_from_explicit_pins(generic_name, pins)
                 else:
@@ -226,14 +229,14 @@ class Component:
         strict_jit = self._effective_strict_jit_lookups()
         if strict_jit and is_medium_confidence(conf) and not self._risky_lookups_allowed():
             raise RiskyPartLookupError(
-                f"Component {generic_name!r} was resolved via a medium-confidence live lookup. "
+                f"Component {generic_name!r} was resolved via a medium-confidence live lookup (fetched now or cached in the catalog). "
                 f"Pre-populate the database, disable Board.strict_jit_lookups, or use --allow-risky-parts / "
                 f"OPENHAC_ALLOW_RISKY_PARTS=1 (LIB-003 strict JIT)."
             )
 
         if is_low_confidence(conf) and not self._risky_lookups_allowed():
             raise RiskyPartLookupError(
-                f"Component {generic_name!r} was resolved via a low-confidence live lookup "
+                f"Component {generic_name!r} was resolved via a low-confidence live lookup, fetched now or cached in the catalog "
                 f"(KiCad symbol/footprint may be wrong). Pre-populate the database (seed/sync), "
                 f"or use `openhac compile --allow-risky-parts`, or set OPENHAC_ALLOW_RISKY_PARTS=1."
             )
@@ -250,7 +253,6 @@ class Component:
             generic_name=generic_name,
             mpn=comp_data.get("mpn"),
         )
-        import openhac.core.circuit
         refdes = kwargs.get('refdes') or openhac.core.circuit.default_circuit.auto_generate_refdes(ref_prefix)
         
         footprint = str(kwargs.get("footprint") or comp_data.get("kicad_footprint") or "")
@@ -348,8 +350,6 @@ class Component:
         caches it in the local database and returns the component dict.
         Returns None if no match found or network unavailable.
         """
-        import urllib.parse
-        import urllib.request
         import json
         import warnings
 
@@ -370,7 +370,6 @@ class Component:
             pass
 
         # Direct LCSC part ID (e.g. C2040, C17513) -> Zero-Touch JIT CAD retrieval directly
-        import re
         if re.match(r"^C\d+$", generic_name, re.IGNORECASE):
             sku_up = generic_name.upper()
             try:
@@ -424,7 +423,7 @@ class Component:
             return None
 
         from openhac.database.api_fallback import _query_matches_item
-        from openhac.database.lookup_meta import CONFIDENCE_LOW, LOOKUP_CONFIDENCE_KEY
+        from openhac.database.lookup_meta import LOOKUP_CONFIDENCE_KEY
         from openhac.database.passive_ratings import enrich_comp_data_from_jlc_item
 
         best = None
@@ -432,17 +431,20 @@ class Component:
             if _query_matches_item(generic_name, item):
                 best = item
                 break
+        query_matched = best is not None
         if best is None:
+            # First search hit for an unmatched query: only ever a low-confidence guess.
             best = items[0]
 
         lcsc = best.get("lcsc", "")
         mpn = best.get("mfr") or str(lcsc)
-        package = best.get("package") or ""
         description = best.get("description") or ""
 
         sku_str = f"C{lcsc}" if lcsc else ""
         sym_id = "Device:Q"
-        fp_str = f"Package_TO_SOT_SMD:{package}" if package else "Package_TO_SOT_SMD:SOT-23"
+        # No footprint unless JLC2KiCad generates one: guessing ``<library>:<package>`` produced
+        # ids such as ``Package_TO_SOT_SMD:0402`` that exist in no KiCad library.
+        fp_str = ""
         po_str = None
         m3d_str = None
 
@@ -456,6 +458,7 @@ class Component:
                     gen_sym, m3d = res if isinstance(res, tuple) else (res, None)
                     if gen_sym:
                         sym_id = gen_sym
+                        fp_str = f"jlc2kicad_generated:{sku_str}"
                         po = pinout_from_kicad_symbol_id(gen_sym) or pinout_from_kicad_symbol_id(f"jlc2kicad_generated:{sku_str}")
                         if po:
                             po_str = json.dumps(po)
@@ -474,7 +477,10 @@ class Component:
             "description":     description,
             "category":        "live_lookup",
             "attributes_json": json.dumps({k: v for k, v in best.items() if k not in ("lcsc", "mfr", "description", "package")}),
-            LOOKUP_CONFIDENCE_KEY: CONFIDENCE_LOW if sym_id == "Device:Q" else "high",
+            # high only when the query matched the hit AND real CAD was generated for it.
+            LOOKUP_CONFIDENCE_KEY: (
+                CONFIDENCE_HIGH if (query_matched and sym_id != "Device:Q" and fp_str) else CONFIDENCE_LOW
+            ),
         }
         if po_str:
             comp_data["pinout_json"] = po_str
@@ -539,8 +545,8 @@ class Component:
                 caller_func = caller_frame.f_code.co_name
                 if not (caller_self is owning_module and caller_func == '__init__'):
                     warnings.warn(
-                        f"Direct pin access via raw pin number is deprecated. "
-                        f"Use named interfaces via expose_interface() instead.",
+                        "Direct pin access via raw pin number is deprecated. "
+                        "Use named interfaces via expose_interface() instead.",
                         DeprecationWarning,
                         stacklevel=2,
                     )
@@ -615,15 +621,10 @@ class Component:
             ):
                 raise
             raw_allow = (os.environ.get("OPENHAC_ALLOW_IMPLICIT_PINS") or "").strip().lower()
-            # Defaults:
-            # - fabrication: implicit pins are OFF unless explicitly enabled
-            # - handoff/unspecified: implicit pins are ON unless explicitly disabled
-            allow_explicit = raw_allow in ("1", "true", "yes", "on")
-            deny_explicit = raw_allow in ("0", "false", "no", "off")
-            from openhac.core.policy import is_fabrication_mode
-
-            in_fabrication = is_fabrication_mode(board=self._active_host_board())
-            allow_implicit = allow_explicit or (not deny_explicit and not in_fabrication)
+            # Inventing a pin that the part's data does not have creates a pad that may not
+            # exist on the footprint, so it is opt-in (OPENHAC_ALLOW_IMPLICIT_PINS=1) in every
+            # mode; it used to be on by default outside fabrication.
+            allow_implicit = raw_allow in ("1", "true", "yes", "on")
             pinout_json = None
             symbol_data = None
             try:
@@ -711,132 +712,11 @@ class Component:
                 result.append(Pin(str(num), str(info), "bidirectional"))
         return result
     
-    def _get_package_template_pins(self, package: str, category: str) -> list[Pin] | None:
-        """Get pins from package templates for standard packages."""
-        from openhac.templates.packages import get_package_template
-        return get_package_template(package, category)
-    
-    def _generate_generic_pins(self, comp_data: dict) -> list[Pin]:
-        """Generate generic numbered pins as fallback."""
-        # Try to determine pin count from package
-        package = comp_data.get("package", "")
-        pin_count = self._estimate_pin_count(package)
-        return [Pin(str(i), f"Pin_{i}", "bidirectional") for i in range(1, pin_count + 1)]
-    
-    def _estimate_pin_count(self, package: str) -> int:
-        """Estimate number of pins from package name."""
-        if not package:
-            return 2
-        import re
-        # Try to extract pin count from package name (e.g., "QFN-10", "SOIC-8", "CB-2-3")
-        if '-' in str(package):
-            parts = package.split('-')
-            nums = []
-            for p in parts:
-                m = re.search(r'(\d+)', p)
-                if m:
-                    nums.append(int(m.group(1)))
-            if len(nums) > 1:
-                # For CB-2-3 or similar, sum the parts
-                return sum(nums)
-            elif nums:
-                return nums[0]
-        
-        match = re.search(r'(\d+)', str(package))
-        if match:
-            return int(match.group(1))
-        # Default guesses based on package type
-        pkg = str(package).upper()
-        if any(x in pkg for x in ['SOT-23', 'SOT23']):
-            return 3
-        if any(x in pkg for x in ['SOT-223', 'SOT223']):
-            return 4
-        if any(x in pkg for x in ['0805', '0603', '0402', '1206']):
-            return 2
-        return 8  # Default
-    
     def _create_from_explicit_pins(self, generic_name: str, pins: dict) -> dict:
-        """Create minimal component data from explicit pin definitions."""
-        import json
-        
-        # Build pinout_json
-        pinout = []
-        for k, v in pins.items():
-            if isinstance(v, (tuple, list)):
-                p_name = str(v[0]) if len(v) >= 1 else str(k)
-                p_type = str(v[1]) if len(v) >= 2 else "bidirectional"
-            else:
-                p_name = str(v)
-                p_type = "bidirectional"
-            pinout.append({"num": str(k), "name": p_name, "type": p_type})
-        
-        # Infer package from pin count
-        pin_count = len(pins)
-        package = self._infer_package(pin_count)
-        
-        from openhac.core.pin_resolution import _fallback_footprint
-        comp_data = {
-            "generic_name": generic_name,
-            "mpn": generic_name.split("_")[-1] if "_" in generic_name else generic_name,
-            "manufacturer": "",
-            "description": f"User-defined component with {pin_count} pins",
-            "category": "unknown",
-            "package": package,
-            "kicad_symbol": "Device:IC_Generic",
-            "kicad_footprint": _fallback_footprint(pin_count),
-            "pinout_json": json.dumps(pinout),
-        }
-        
-        # Store in database for reuse
-        try:
-            self.db.insert_component(comp_data, ignore_duplicate=True)
-            logger.info(f"Created component '{generic_name}' with {pin_count} explicit pins")
-        except Exception as e:
-            logger.warning(f"Could not cache component '{generic_name}': {e}")
-        
-        return comp_data
-    
-    def _infer_package(self, pin_count: int) -> str:
-        """Infer package name from pin count."""
-        if pin_count <= 2:
-            return "0805"
-        if pin_count <= 3:
-            return "SOT-23"
-        if pin_count <= 8:
-            return "SOIC-8"
-        if pin_count <= 16:
-            return "QFN-16"
-        return f"QFP-{pin_count}"
+        """Record for a design-defined part; see ``create_comp_data_from_explicit_pins``."""
+        from openhac.core.pin_resolution import create_comp_data_from_explicit_pins
 
-    # NOTE: _old_get_pins_from_data was removed in the WS2 decomposition.
-    # The deprecated auto-enrich approach is superseded by the enrich-on-getitem
-    # path in __getitem__ and the `openhac database enrich` CLI command.
-    
-    def _generate_fallback_pins(self, comp_data: dict) -> list[Pin]:
-        """Generate generic pins based on footprint as last resort."""
-        footprint = comp_data.get("kicad_footprint", "").lower()
-        
-        # Extract pin count from common footprints
-        import re
-        
-        # SOIC/SOP packages
-        match = re.search(r'so(?:ic|-)?(?:\D+)?(\d+)', footprint)
-        if match:
-            count = int(match.group(1))
-            return [Pin(str(i), str(i), "bidirectional") for i in range(1, count + 1)]
-        
-        # QFN/QFP packages
-        match = re.search(r'q(?:fn|fp)-?(?:\D+)?(\d+)', footprint)
-        if match:
-            count = int(match.group(1))
-            return [Pin(str(i), str(i), "bidirectional") for i in range(1, count + 1)]
-        
-        # Passive components (resistors, capacitors, inductors, LEDs, diodes)
-        if any(x in footprint for x in ['_r_', '_c_', '_l_', 'led_', 'd_']):
-            return [Pin("1", "1", "passive"), Pin("2", "2", "passive")]
-        
-        # Default: 8 pins
-        return [Pin(str(i), str(i), "bidirectional") for i in range(1, 9)]
+        return create_comp_data_from_explicit_pins(generic_name, pins)
 
     def assign_to(self, zone) -> "Component":
         """Assign this component to a specific LayoutZone."""
@@ -857,6 +737,34 @@ class Component:
         self.part.fields["Mouser_SKU"] = comp_data.get("mouser_sku") or ""
         self.part.fields["DigiKey_SKU"] = comp_data.get("digikey_sku") or ""
         self.part.fields["Model_3D_Local"] = comp_data.get("model_3d_local") or ""
+        # FAB-066: surface lifecycle / compliance for BOM columns when catalog has them.
+        lc = comp_data.get("lifecycle_status") or comp_data.get("Lifecycle")
+        if lc:
+            self.part.fields["Lifecycle"] = str(lc)
+            self.part.fields["lifecycle_status"] = str(lc)
+        cf = comp_data.get("compliance_flags") or comp_data.get("Compliance_Flags")
+        if cf:
+            self.part.fields["compliance_flags"] = str(cf)
+            cf_s = str(cf)
+            if "rohs" in cf_s.lower():
+                self.part.fields["RoHS"] = "RoHS"
+        elif comp_data.get("rohs") is True or str(comp_data.get("RoHS") or "").strip():
+            self.part.fields["RoHS"] = str(comp_data.get("RoHS") or "RoHS")
+        # Ratings: feed the BOM columns of the same name and ERC-003's rating check
+        # (previously never stamped, so both were always empty).
+        attrs: dict = {}
+        raw_attrs = comp_data.get("attributes_json")
+        if isinstance(raw_attrs, str) and raw_attrs.strip().startswith("{"):
+            try:
+                attrs = json.loads(raw_attrs)
+            except ValueError:
+                attrs = {}
+        for field_name, key in (("Voltage_Rating", "voltage_rating"), ("Tolerance", "tolerance")):
+            val = comp_data.get(key)
+            if val in (None, ""):
+                val = attrs.get(key) if isinstance(attrs, dict) else None
+            if val not in (None, ""):
+                self.part.fields[field_name] = str(val)
         new_fp = comp_data.get("kicad_footprint")
         if new_fp:
             from openhac.database.cad_ids import is_generated_cad_id, is_stock_kicad_id
@@ -866,17 +774,49 @@ class Component:
                 self.part.footprint = new_fp
 
     def refresh_from_db(self):
-        """Re-read component metadata from the database and update Part fields."""
+        """Re-read catalog metadata (after enrichment) and update Part fields.
+
+        When the design passed ``comp_data=`` explicitly, that data is authoritative: the
+        catalog may only fill fields it left empty, and only from a curated (non-JIT) row
+        describing the same MPN. Previously any catalog row sharing the ``generic_name``
+        replaced the explicit data wholesale, so a stale live-lookup guess could swap a
+        part's symbol, footprint and category behind the design's back.
+        """
+        import sqlite3
+
+        from openhac.database.lookup_meta import is_jit_row, strip_openhac_internal_fields
+
         try:
-            from openhac.database.lookup_meta import strip_openhac_internal_fields
             fresh = self.db.get_component(self.generic_name)
-            if not fresh:
+        except sqlite3.Error as e:
+            logger.warning("Catalog refresh failed for %s: %s", self.generic_name, e)
+            return
+        if not fresh:
+            return
+        # __dict__ lookup: Component.__getattr__ delegates to .part, which may not exist yet.
+        if self.__dict__.get("_comp_data_explicit", False):
+            if is_jit_row(fresh):
                 return
+            current = dict(self.__dict__.get("_comp_data") or {})
+            cur_mpn = str(current.get("mpn") or "").strip().lower()
+            new_mpn = str(fresh.get("mpn") or "").strip().lower()
+            if cur_mpn and new_mpn and cur_mpn != new_mpn:
+                logger.warning(
+                    "Catalog row for %r describes MPN %r but the design passed %r; keeping the design's data.",
+                    self.generic_name,
+                    fresh.get("mpn"),
+                    current.get("mpn"),
+                )
+                return
+            merged = dict(current)
+            for key, val in strip_openhac_internal_fields(fresh).items():
+                if val not in (None, "") and merged.get(key) in (None, ""):
+                    merged[key] = val
+            comp_data = merged
+        else:
             comp_data = strip_openhac_internal_fields(fresh)
-            self._comp_data = dict(comp_data)
-            self._stamp_catalog_fields(comp_data)
-        except Exception as e:
-            logger.debug("Failed to refresh component %s from DB: %s", self.generic_name, e)
+        self._comp_data = dict(comp_data)
+        self._stamp_catalog_fields(comp_data)
 
     def _get_refdes_prefix(
         self,

@@ -7,6 +7,7 @@ KiCad symbol libraries at compile time.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from typing import Any, Optional
 
@@ -105,6 +106,25 @@ class Pin:
         elif _is_net_like(other):
             # Connecting pin to a net (native Net or any duck-typed net-like object).
             # Support both native .add_pin() and SKiDL-style .connect().
+            from openhac.core.net import NC as nc_net
+
+            # Leaving NC for a real net: detach first. Early nc_unused_pins() + later
+            # pin += signal used to leave the pin on both NC.pins and the signal net,
+            # so schematics drew a label and a blue NC X on the same pin.
+            if self.net is nc_net and other is not nc_net:
+                try:
+                    nc_net.remove_pin(self)
+                except Exception:
+                    self.net = None
+                try:
+                    other.add_pin(self)
+                except AttributeError:
+                    try:
+                        other.connect(self)
+                    except Exception:
+                        self.net = other  # type: ignore[assignment]
+                return self
+
             if self.net:
                 # Already on a net — merge the incoming net into ours if possible.
                 try:
@@ -153,8 +173,11 @@ class Part:
     All pin information comes from the component database.
     """
     
-    _id_counter = 0
-    
+    #: Process-unique ids. ``next()`` on itertools.count is atomic under the GIL; the old
+    #: ``_id_counter += 1`` could hand two threads the same id, and grooming de-duplicates
+    #: parts by id (a duplicate would be skipped).
+    _ids = itertools.count(1)
+
     def __init__(
         self,
         refdes: str,
@@ -163,12 +186,13 @@ class Part:
         pins: list[Pin],
         value: str = "",
     ):
-        Part._id_counter += 1
-        self._part_id = Part._id_counter
+        self._part_id = next(Part._ids)
         self.refdes = refdes  # Reference designator: "R1", "C2", "U3"
         self.footprint = footprint  # KiCad footprint: "Resistor_SMD:R_0603"
         self.fields = fields  # Manufacturer, MPN, Supplier_SKU, etc.
         self.value = value  # Component value: "10K", "100nF"
+        #: Optional refdes prefix override (e.g. "TP" for test points).
+        self.ref_prefix: str | None = None
         self.pins: dict[str, Pin] = {}  # Map pin number/name -> Pin
         
         # Add pins and link back to this part

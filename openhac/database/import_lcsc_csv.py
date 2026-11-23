@@ -26,7 +26,6 @@ The CSV contains:
 import csv
 import json
 import logging
-import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -80,43 +79,43 @@ def _package_to_kicad_footprint(package: str) -> str:
 
     # Common IC packages
     if "SOT-23" in pkg:
-        return f"Package_TO_SOT_SMD:SOT-23"
+        return "Package_TO_SOT_SMD:SOT-23"
     if "SOT-89" in pkg:
-        return f"Package_TO_SOT_SMD:SOT-89"
+        return "Package_TO_SOT_SMD:SOT-89"
     if "SOT-223" in pkg:
-        return f"Package_TO_SOT_SMD:SOT-223"
+        return "Package_TO_SOT_SMD:SOT-223"
     if "SOP-8" in pkg or "SOIC-8" in pkg:
-        return f"Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+        return "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
     if "SOP-16" in pkg or "SOIC-16" in pkg:
-        return f"Package_SO:SOIC-16_3.9x9.9mm_P1.27mm"
+        return "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm"
     if "TSSOP-14" in pkg:
-        return f"Package_SO:TSSOP-14_4.4x5mm_P0.65mm"
+        return "Package_SO:TSSOP-14_4.4x5mm_P0.65mm"
     if "TSSOP-20" in pkg:
-        return f"Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm"
+        return "Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm"
     if "LQFP-32" in pkg:
-        return f"Package_QFP:LQFP-32_7x7mm_P0.8mm"
+        return "Package_QFP:LQFP-32_7x7mm_P0.8mm"
     if "LQFP-48" in pkg:
-        return f"Package_QFP:LQFP-48_7x7mm_P0.5mm"
+        return "Package_QFP:LQFP-48_7x7mm_P0.5mm"
     if "LQFP-64" in pkg:
-        return f"Package_QFP:LQFP-64_10x10mm_P0.5mm"
+        return "Package_QFP:LQFP-64_10x10mm_P0.5mm"
     if "LQFP-100" in pkg:
-        return f"Package_QFP:LQFP-100_14x14mm_P0.5mm"
+        return "Package_QFP:LQFP-100_14x14mm_P0.5mm"
     if "QFN-32" in pkg:
-        return f"Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.3x3.3mm"
+        return "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.3x3.3mm"
     if "QFN-48" in pkg:
-        return f"Package_DFN_QFN:QFN-48-1EP_7x7mm_P0.5mm_EP5.15x5.15mm"
+        return "Package_DFN_QFN:QFN-48-1EP_7x7mm_P0.5mm_EP5.15x5.15mm"
 
     # Connectors
     if "USB-C" in pkg or "TYPE-C" in pkg:
-        return f"Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
+        return "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
     if "HEADER" in pkg or "PIN HEADER" in pkg.upper():
-        return f"Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
+        return "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
 
     # Crystals
     if "3225" in pkg or "3.2X2.5" in pkg.upper():
-        return f"Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm"
+        return "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm"
     if "3215" in pkg or "3.2X1.5" in pkg.upper():
-        return f"Crystal:Crystal_SMD_3215-2Pin_3.2x1.5mm"
+        return "Crystal:Crystal_SMD_3215-2Pin_3.2x1.5mm"
 
     return ""
 

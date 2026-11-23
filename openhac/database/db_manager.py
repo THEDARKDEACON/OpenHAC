@@ -1,8 +1,9 @@
+import json
 import logging
+import re
 import sqlite3
 import os
 import threading
-import warnings
 
 logger = logging.getLogger("openhac.db")
 
@@ -112,6 +113,11 @@ _V11_COLUMNS = {
     "model_3d_source": "TEXT",  # kicad_lib | easyeda | overlay | manufacturer
 }
 
+# JIT provenance: confidence of the live lookup that produced a cached row (NULL = curated).
+_V12_COLUMNS = {
+    "jit_confidence": "TEXT",  # high | medium | low
+}
+
 _MANAGER_BY_PATH: dict[str, "DatabaseManager"] = {}
 
 
@@ -138,6 +144,175 @@ def _norm_param_token(v: str | None) -> str:
     return str(v or "").strip().lower().replace(" ", "")
 
 
+def _row_attrs(row: dict) -> dict:
+    raw = row.get("attributes_json")
+    if isinstance(raw, str) and raw.strip().startswith("{"):
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+_VALUE_ATTR_KEYS = ("resistance", "capacitance", "inductance", "value")
+
+
+def _row_values(row: dict) -> list[float]:
+    """Numeric values a catalog row states: numeric attributes, then its generic-name token."""
+    from openhac.util.units import parse_eng_value
+
+    out = []
+    attrs = _row_attrs(row)
+    for k in _VALUE_ATTR_KEYS:
+        v = parse_eng_value(attrs.get(k)) if attrs.get(k) not in (None, "") else None
+        if v is not None:
+            out.append(v)
+    parts = [p for p in str(row.get("generic_name") or "").split("_") if p]
+    if len(parts) >= 2:
+        for tok in (parts[1], "_".join(parts[1:-1]) if len(parts) >= 3 else parts[1]):
+            v = parse_eng_value(tok)
+            if v is not None:
+                out.append(v)
+    return out
+
+
+def _package_matches(pkg: str, row: dict) -> bool:
+    """Package equality, or the package as a whole token in footprint / name (SOT-23 != SOT-23-5)."""
+    want = re.sub(r"\s+", "", str(pkg)).upper()
+    if re.sub(r"\s+", "", str(row.get("package") or "")).upper() == want:
+        return True
+    pat = re.compile(rf"(?<![A-Z0-9]){re.escape(want)}(?![A-Z0-9]|-\d)")
+    for field in ("kicad_footprint", "generic_name"):
+        if pat.search(str(row.get(field) or "").upper()):
+            return True
+    return False
+
+
+def _rating(row: dict, column: str, *attr_keys: str) -> float | None:
+    from openhac.util.units import parse_eng_value
+
+    v = row.get(column)
+    if v not in (None, ""):
+        return parse_eng_value(v)
+    attrs = _row_attrs(row)
+    for k in (column, *attr_keys):
+        if attrs.get(k) not in (None, ""):
+            return parse_eng_value(attrs.get(k))
+    return None
+
+
+def _voltage_token(v: float) -> list[str]:
+    s = f"{v:g}"
+    alt = s.replace(".", "V") if "." in s else f"{s}V"
+    return [rf"(?<![\d.]){re.escape(s)}\s?V(?![\d])", rf"(?<![\d.]){re.escape(alt)}(?![\d])"]
+
+
+def _preferred_part_class() -> str | None:
+    """Part class the active board's assembler prefers (e.g. JLC "Basic"), else None."""
+    try:
+        from openhac.core.compile_context import get_compile_context
+
+        ctx = get_compile_context()
+        asm = getattr(getattr(ctx, "board", None), "assembler", None) if ctx else None
+        if not asm:
+            return None
+        from openhac.compiler.assembly_export import load_assembler_profile
+
+        return load_assembler_profile(asm).get("prefer_part_class")
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+#: Extra constraints that are minimum ratings (the part may exceed them), e.g. MOSFET V_DS.
+_MIN_RATING_KEYS = frozenset({
+    "v_ds", "i_d", "v_r", "i_f", "v_ce", "i_c", "v_working", "max_current", "current_range",
+    "v_cc_max", "power_rating", "i_out", "i_sat",
+})
+
+
+def _row_satisfies(row: dict, *, value, package, voltage_rating, power_watts, v_out, min_current,
+                   connector_type, pin_count, attrs: dict) -> tuple[bool, list[str]]:
+    """(matches, constraints the catalog could not verify). Requested ratings are never dropped."""
+    from openhac.util.units import parse_eng_value, same_value
+
+    unverified: list[str] = []
+    if value:
+        target = parse_eng_value(value)
+        if target is not None:
+            if not any(same_value(target, v) for v in _row_values(row)):
+                return False, []
+        elif _norm_param_token(row.get("value_norm")) != _norm_param_token(value):
+            return False, []
+    if package and not _package_matches(package, row):
+        return False, []
+    for need, column, keys, label in (
+        (voltage_rating, "voltage_rating", ("rated_voltage", "max_overload_voltage"), "voltage_rating"),
+        (power_watts, "power_watts", ("power",), "power_watts"),
+        (min_current, "rated_current", ("i_out", "output_current", "current_rating", "max_current"), "min_current"),
+    ):
+        if need is None:
+            continue
+        have = _rating(row, column, *keys)
+        if have is None:
+            unverified.append(label)
+        elif have < float(need):
+            return False, []
+    text = f"{row.get('generic_name') or ''} {row.get('description') or ''}"
+    if v_out is not None:
+        row_attrs_v = _row_attrs(row)
+        lo = _rating(row, "v_out_min", "vout_min")
+        hi = _rating(row, "v_out_max", "vout_max")
+        adjustable = any(row_attrs_v.get(k) not in (None, "") for k in ("v_fb", "v_ref", "vref"))
+        have = _rating(row, "v_out", "output_voltage", "vout")
+        if lo is not None and hi is not None:
+            if not lo <= float(v_out) <= hi:
+                return False, []
+        elif adjustable:
+            unverified.append("v_out range")  # set by the feedback divider; range not in catalog
+        elif have is not None:
+            if not same_value(have, float(v_out), rel=1e-2):
+                return False, []
+        elif not any(re.search(p, text, re.IGNORECASE) for p in _voltage_token(float(v_out))):
+            return False, []
+    if connector_type:
+        norm = re.sub(r"[-_ ]", "", text).upper()
+        if re.sub(r"[-_ ]", "", str(connector_type)).upper() not in norm:
+            return False, []
+    if pin_count is not None:
+        try:
+            n = len(json.loads(row.get("pinout_json") or "[]"))
+        except ValueError:
+            n = 0
+        if n and n != int(pin_count):
+            return False, []
+        if not n:
+            unverified.append("pin_count")
+    row_attrs = _row_attrs(row)
+    for key, want in (attrs or {}).items():
+        if want is None:
+            continue
+        if key not in row_attrs:
+            unverified.append(key)
+            continue
+        have = row_attrs[key]
+        if isinstance(want, bool) or isinstance(have, bool):
+            if bool(have) != bool(want):
+                return False, []
+        elif isinstance(want, (int, float)):
+            hv = parse_eng_value(have)
+            if hv is None:
+                return False, []
+            if key in _MIN_RATING_KEYS:
+                if hv < float(want):
+                    return False, []
+            elif not same_value(hv, float(want), rel=1e-2):
+                return False, []
+        elif str(have).strip().lower() != str(want).strip().lower():
+            return False, []
+    return True, unverified
+
+
 def _split_generic_value_package(generic_name: str) -> tuple[str, str]:
     parts = [p for p in str(generic_name or "").split("_") if p]
     if len(parts) >= 3:
@@ -156,9 +331,6 @@ def _normalize_sensor_category_for_db(
 ) -> str:
     """Map motion/sensor catalog labels to ``ic`` for consistent refdes (U*) and metadata."""
     gn_u = str(generic_name or "").strip().upper()
-    mpn_u = str(mpn or "").strip().upper()
-    if gn_u == "CAN_TJA1051" or "TJA1051" in mpn_u:
-        return "ic"
     if gn_u.startswith("XTAL_"):
         return "crystals"
     cl = str(category or "").strip().lower()
@@ -240,7 +412,55 @@ class DatabaseManager:
         self._migrate_v9_3d_models(conn)
         self._migrate_v10_indexes_and_dedupe(conn)
         self._migrate_v11_catalog_depth(conn)
+        self._migrate_v12_jit_provenance(conn)
         conn.commit()
+
+    @staticmethod
+    def _migrate_v12_jit_provenance(conn):
+        """Add ``jit_confidence`` and flag rows that carry live-lookup guess signatures.
+
+        Before v12 the lookup confidence was stripped on insert, so a low-confidence guess
+        read back as a trusted row. Rows matching the guess signatures below are marked
+        ``low`` (never deleted) so strict JIT gates apply to them again:
+
+        * ``Device:Q`` - placeholder symbol the name-search fallback assigned to every hit
+        * ``jlc2kicad_generated:jlc2kicad_generated`` - degenerate generated symbol id
+        * ``Package_TO_SOT_SMD:<chip size>`` - package string guessed into the wrong library
+
+        Exact LCSC-ID rows (``C12345`` with JLC2KiCad-generated symbol and footprint) are
+        marked ``high``; any other ``category = 'live_lookup'`` row ``medium``.
+        """
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(components)").fetchall()}
+        if not existing:
+            return
+        added = False
+        for col_name, col_def in _V12_COLUMNS.items():
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE components ADD COLUMN {col_name} {col_def}")
+                added = True
+        if not added or not {"kicad_symbol", "kicad_footprint", "category"} <= existing:
+            return  # legacy schemas without CAD columns cannot hold live-lookup rows
+        conn.execute(
+            """
+            UPDATE components SET jit_confidence = 'low'
+            WHERE jit_confidence IS NULL AND (
+                kicad_symbol = 'Device:Q'
+                OR kicad_symbol = 'jlc2kicad_generated:jlc2kicad_generated'
+                OR kicad_footprint GLOB 'Package_TO_SOT_SMD:[0-9]*'
+            )
+            """
+        )
+        # Exact LCSC-ID lookups with JLC2KiCad-generated CAD were inserted as high confidence.
+        conn.execute(
+            "UPDATE components SET jit_confidence = 'high' "
+            "WHERE jit_confidence IS NULL AND category = 'live_lookup' "
+            "AND kicad_symbol = 'jlc2kicad_generated:' || upper(generic_name) "
+            "AND kicad_footprint = 'jlc2kicad_generated:' || upper(generic_name)"
+        )
+        conn.execute(
+            "UPDATE components SET jit_confidence = 'medium' "
+            "WHERE jit_confidence IS NULL AND category = 'live_lookup'"
+        )
 
     @staticmethod
     def _migrate_v2(conn):
@@ -421,11 +641,13 @@ class DatabaseManager:
         with self._tx() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            # Prefer rows with pinout/symbol data when duplicates exist (bad sync/INSERT OR IGNORE).
+            # Curated rows beat JIT-cached guesses; then prefer rows with pinout/symbol data
+            # when duplicates exist (bad sync/INSERT OR IGNORE).
             cursor.execute(
                 """
                 SELECT * FROM components WHERE generic_name = ?
-                ORDER BY length(COALESCE(pinout_json, '')) DESC,
+                ORDER BY (COALESCE(jit_confidence, '') != '') ASC,
+                         length(COALESCE(pinout_json, '')) DESC,
                          length(COALESCE(symbol_data, '')) DESC,
                          id DESC
                 LIMIT 1
@@ -435,8 +657,9 @@ class DatabaseManager:
             row = cursor.fetchone()
             if row:
                 from openhac.database.catalog_coverage import stamp_spice_registry_on_row
+                from openhac.database.lookup_meta import apply_row_provenance
 
-                return stamp_spice_registry_on_row(merge_catalog_fixup(dict(row)))
+                return apply_row_provenance(stamp_spice_registry_on_row(merge_catalog_fixup(dict(row))))
             return None
 
     @staticmethod
@@ -467,9 +690,17 @@ class DatabaseManager:
         Returns:
             lastrowid on insert, or None if the row was ignored.
         """
-        from openhac.database.lookup_meta import strip_openhac_internal_fields
+        from openhac.database.lookup_meta import (
+            JIT_CONFIDENCE_COLUMN,
+            LOOKUP_CONFIDENCE_KEY,
+            strip_openhac_internal_fields,
+        )
 
+        conf = component_data.get(LOOKUP_CONFIDENCE_KEY)
         component_data = strip_openhac_internal_fields(dict(component_data))
+        if conf and not component_data.get(JIT_CONFIDENCE_COLUMN):
+            # Live-lookup rows keep their confidence so the next read is gated the same way.
+            component_data[JIT_CONFIDENCE_COLUMN] = str(conf)
         if not component_data.get("value_norm"):
             val, pkg_g = _split_generic_value_package(str(component_data.get("generic_name") or ""))
             if val:
@@ -478,6 +709,14 @@ class DatabaseManager:
                 component_data["package"] = pkg_g
         with self._tx() as conn:
             cursor = conn.cursor()
+            if not component_data.get(JIT_CONFIDENCE_COLUMN) and component_data.get("generic_name"):
+                # generic_name is UNIQUE: without this, a cached live-lookup guess would make
+                # every later curated sync (INSERT OR IGNORE) a silent no-op for that name.
+                cursor.execute(
+                    "DELETE FROM components WHERE generic_name = ? "
+                    "AND COALESCE(jit_confidence, '') != ''",
+                    (component_data["generic_name"],),
+                )
             columns = ', '.join(component_data.keys())
             placeholders = ', '.join('?' * len(component_data))
             values = _sqlite_bind_values(component_data)
@@ -812,6 +1051,28 @@ class DatabaseManager:
     # Parametric Query Engine (Phase 2)
     # ------------------------------------------------------------------
 
+    def available_values(self, category: str, *, package: str | None = None) -> list[float]:
+        """Distinct numeric values stocked in *category* (optionally one package), ascending."""
+        vals: set[float] = set()
+        for row in self._parametric_candidates(category, mpn=None, family=None):
+            if package and not _package_matches(package, row):
+                continue
+            vals.update(round(v, 12) for v in _row_values(row))
+        return sorted(vals)
+
+    def _parametric_candidates(self, category: str, *, mpn: str | None, family: str | None) -> list[dict]:
+        conds, params = ["lower(category) = lower(?)"], [category]
+        if mpn:
+            conds.append("(lower(mpn) = lower(?) OR lower(generic_name) = lower(?))")
+            params += [mpn, mpn]
+        if family:
+            conds.append("(mpn LIKE ? OR generic_name LIKE ?)")
+            params += [f"{family}%", f"%{family}%"]
+        with self._tx() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(f"SELECT * FROM components WHERE {' AND '.join(conds)}", params).fetchall()
+        return [dict(r) for r in rows]
+
     def parametric_search(
         self,
         category: str,
@@ -845,183 +1106,81 @@ class DatabaseManager:
             (component_dict, was_soft_fallback)
             component_dict is None if no match found at all.
         """
-        with self._tx() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-
-            # --- Build query with hard constraints ---
-            hard_conditions = ["category = ?"]
-            hard_params: list = [category]
-
-            if value:
-                hard_conditions.append("generic_name LIKE ?")
-                hard_params.append(f"%{value}%")
-
-            if package:
-                hard_conditions.append("(generic_name LIKE ? OR kicad_footprint LIKE ?)")
-                hard_params.extend([f"%{package}%", f"%{package}%"])
-
-            if mpn:
-                hard_conditions.append("(mpn LIKE ? OR generic_name LIKE ?)")
-                hard_params.extend([f"%{mpn}%", f"%{mpn}%"])
-
-            if connector_type:
-                hard_conditions.append("(generic_name LIKE ? OR description LIKE ?)")
-                hard_params.extend([f"%{connector_type}%", f"%{connector_type}%"])
-
-            if family:
-                hard_conditions.append("(mpn LIKE ? OR generic_name LIKE ? OR description LIKE ?)")
-                hard_params.extend([f"%{family}%", f"%{family}%", f"%{family}%"])
-
-            # Add any extra parametric kwargs as fuzzy description/name matches
-            for key, val in kwargs.items():
-                if val is not None:
-                    hard_conditions.append("(generic_name LIKE ? OR description LIKE ?)")
-                    hard_params.extend([f"%{val}%", f"%{val}%"])
-
-            if v_out is not None:
-                # For voltage regulators: look for the output voltage in the name
-                v_str = str(round(v_out, 1))
-                if v_out == int(v_out):
-                    v_str = str(int(v_out))
-                hard_conditions.append("(generic_name LIKE ? OR description LIKE ?)")
-                hard_params.extend([f"%{v_str}V%", f"%{v_str}%"])
-
-            hard_where = " AND ".join(hard_conditions)
-
-            # --- Phase 1: Exact match (hard + soft constraints) ---
-            soft_conditions = []
-            soft_params = []
-
-            if voltage_rating is not None:
-                soft_conditions.append("voltage_rating >= ?")
-                soft_params.append(voltage_rating)
-
-            if power_watts is not None:
-                soft_conditions.append("power_watts >= ?")
-                soft_params.append(power_watts)
-
-            if tolerance is not None:
-                soft_conditions.append("tolerance = ?")
-                soft_params.append(tolerance)
-
-            # Try exact match first
-            if soft_conditions:
-                full_where = f"{hard_where} AND {' AND '.join(soft_conditions)}"
-                full_params = hard_params + soft_params + [limit]
-            else:
-                full_where = hard_where
-                full_params = hard_params + [limit]
-
-            order_by = "ORDER BY CASE WHEN jlc_class = 'Basic' THEN 0 ELSE 1 END ASC"
-
-            vn = _norm_param_token(value) if value else ""
-            pkg_n = str(package or "").strip()
-            if vn or pkg_n:
-                idx_cond = ["category = ?"]
-                idx_params: list = [category]
-                if vn:
-                    idx_cond.append("value_norm = ?")
-                    idx_params.append(vn)
-                if pkg_n:
-                    idx_cond.append("package = ?")
-                    idx_params.append(pkg_n)
-                cursor.execute(
-                    f"SELECT * FROM components WHERE {' AND '.join(idx_cond)} {order_by} LIMIT ?",
-                    idx_params + [limit],
+        rows = self._parametric_candidates(category, mpn=mpn, family=family)
+        constraints = {
+            "value": value, "package": package, "voltage_rating": voltage_rating,
+            "power_watts": power_watts, "v_out": v_out, "min_current": min_current,
+            "connector_type": connector_type, "pin_count": pin_count, "attrs": kwargs,
+        }
+        scored = []
+        for row in rows:
+            ok, unverified = _row_satisfies(row, **constraints)
+            if ok:
+                tol_miss = tolerance is not None and _norm_param_token(row.get("tolerance")) != _norm_param_token(tolerance)
+                scored.append((tol_miss, sorted(unverified), row))
+        if scored:
+            # Fully verified matches first; then preferred tolerance, verified catalog tier,
+            # assembler basic class (JLC data when present), stable id.
+            prefer_class = _preferred_part_class()
+            scored.sort(key=lambda t: (
+                bool(t[1]), t[0],
+                str(t[2].get("catalog_tier") or "") != "verified",
+                bool(prefer_class) and str(t[2].get("jlc_class") or "") != prefer_class,
+                int(t[2].get("id") or 0),
+            ))
+            tol_miss, unverified, best = scored[0]
+            if unverified:
+                logger.warning(
+                    "parametric_search(%s): %s chosen, but the catalog has no data to verify %s.",
+                    category, best.get("generic_name"), ", ".join(unverified),
                 )
-                rows = cursor.fetchall()
-                if rows:
-                    return dict(rows[0]), False
+            from openhac.database.lookup_meta import apply_row_provenance
 
-            cursor.execute(
-                f"SELECT * FROM components WHERE {full_where} {order_by} LIMIT ?",
-                full_params,
-            )
-            rows = cursor.fetchall()
+            return apply_row_provenance(dict(best)), bool(tol_miss or unverified)
 
-            if rows:
-                return dict(rows[0]), False
-
-            # --- Phase 2: Soft fallback (drop soft constraints) ---
-            fallback_params = hard_params + [limit]
-            cursor.execute(
-                f"SELECT * FROM components WHERE {hard_where} {order_by} LIMIT ?",
-                fallback_params,
-            )
-            rows = cursor.fetchall()
-
-            if rows:
-                return dict(rows[0]), True
-
-            # --- Phase 3: Broader fallback (relax value matching) ---
-            if value:
-                # Try just the category + basic value prefix
-                broad_conditions = ["category = ?"]
-                broad_params_list: list = [category]
-                # Extract numeric portion from value for fuzzy matching
-                import re
-                numeric = re.sub(r'[^0-9.]', '', value)
-                if numeric:
-                    broad_conditions.append("generic_name LIKE ?")
-                    broad_params_list.append(f"%{numeric}%")
-                if package:
-                    broad_conditions.append("(generic_name LIKE ? OR kicad_footprint LIKE ?)")
-                    broad_params_list.extend([f"%{package}%", f"%{package}%"])
-
-                broad_where = " AND ".join(broad_conditions)
-                broad_params_list.append(limit)
-                cursor.execute(
-                    f"SELECT * FROM components WHERE {broad_where} {order_by} LIMIT ?",
-                    broad_params_list,
-                )
-                rows = cursor.fetchall()
-                if rows:
-                    return dict(rows[0]), True
-
-            # --- Phase 4: JIT API Fallback ---
-            # Component not found locally — try the live supply chain API
-            try:
-                from openhac.database.enrich import network_allowed as _net_ok
-            except Exception:
-                _net_ok = lambda: False  # noqa: E731 — fail closed (FAB-010)
-            if not _net_ok():
-                return None, False
-            try:
-                from openhac.database.api_fallback import fetch_and_map_part
-
-                query_params = {
-                    "category": category,
-                    "value": value,
-                    "package": package,
-                    "mpn": mpn,
-                    "family": family,
-                    "connector_type": connector_type,
-                    "v_out": v_out,
-                }
-                # Strip None values
-                query_params = {k: v for k, v in query_params.items() if v is not None}
-
-                logger.info(
-                    "Part not found locally. Searching live supply chain..."
-                )
-                new_part = fetch_and_map_part(query_params)
-                if new_part:
-                    self.safe_insert_component(
-                        new_part,
-                        ignore_duplicate=True,
-                        warn_prefix="JIT DB insert failed",
-                    )
-                    return new_part, True
-            except Exception as exc:
-                if isinstance(exc, self.DatabaseWriteError):
-                    raise
-                # JIT failed — this is non-fatal, return None
-                import warnings as _w
-                _w.warn(
-                    f"JIT API fallback failed: {exc}",
-                    UserWarning,
-                    stacklevel=2,
-                )
-
+        # --- Phase 4: JIT API Fallback ---
+        # Component not found locally — try the live supply chain API
+        try:
+            from openhac.database.enrich import network_allowed as _net_ok
+        except Exception:
+            _net_ok = lambda: False  # noqa: E731 — fail closed (FAB-010)
+        if not _net_ok():
             return None, False
+        try:
+            from openhac.database.api_fallback import fetch_and_map_part
+
+            query_params = {
+                "category": category,
+                "value": value,
+                "package": package,
+                "mpn": mpn,
+                "family": family,
+                "connector_type": connector_type,
+                "v_out": v_out,
+            }
+            # Strip None values
+            query_params = {k: v for k, v in query_params.items() if v is not None}
+
+            logger.info(
+                "Part not found locally. Searching live supply chain..."
+            )
+            new_part = fetch_and_map_part(query_params)
+            if new_part:
+                self.safe_insert_component(
+                    new_part,
+                    ignore_duplicate=True,
+                    warn_prefix="JIT DB insert failed",
+                )
+                return new_part, True
+        except Exception as exc:
+            if isinstance(exc, self.DatabaseWriteError):
+                raise
+            # JIT failed — this is non-fatal, return None
+            import warnings as _w
+            _w.warn(
+                f"JIT API fallback failed: {exc}",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        return None, False

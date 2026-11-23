@@ -8,7 +8,7 @@ KiCad-compatible netlists and schematics.
 from __future__ import annotations
 
 import logging
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any, Optional
 
@@ -31,6 +31,14 @@ class Circuit:
         self.buses: list[Bus] = []
         self._net_counter = 1
         self._refdes_counters: dict[str, int] = {}
+        #: Per-circuit state that used to be process-global (see Net / NC).
+        self._anon_net_counter = 0
+        self.nc_pins: list = []
+
+    def next_anon_net_name(self) -> str:
+        """Auto-name for an unnamed Net (``_1``, ``_2``, ...), unique within this circuit."""
+        self._anon_net_counter += 1
+        return f"_{self._anon_net_counter}"
         
     def add_part(self, part: Part) -> Part:
         """Add a part to the circuit."""
@@ -136,7 +144,7 @@ class DesignContext:
     def __init__(self, name: str = "design", circuit: Optional[Circuit] = None):
         self.name = name
         self.circuit = circuit if circuit is not None else Circuit(name)
-        self._token = None
+        self._token: Token[DesignContext | None] | None = None
 
     def __enter__(self) -> "DesignContext":
         self._token = _active_context_var.set(self)
@@ -198,6 +206,9 @@ class _CircuitProxy(Circuit):
     def auto_generate_refdes(self, prefix: str) -> str:
         return get_active_circuit().auto_generate_refdes(prefix)
 
+    def next_anon_net_name(self) -> str:
+        return get_active_circuit().next_anon_net_name()
+
     def get_nets(self) -> list[Net]:
         return get_active_circuit().get_nets()
 
@@ -226,5 +237,4 @@ def reset_default_circuit():
         ctx.reset()
     else:
         _fallback_default_circuit = Circuit("default")
-    Net._counter = 0  # Reset net naming counter
 

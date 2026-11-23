@@ -56,7 +56,7 @@ CATEGORY_REFDES_MAP: dict[str, str] = {
     "microcontroller": "U",
     "connector": "J",
     "header": "J",
-    "crystal": "X",
+    "crystal": "Y",  # KiCad Device:Crystal reference prefix
     "switch": "S",
     "button": "S",
     "relay": "K",
@@ -87,11 +87,8 @@ def get_refdes_prefix(
 ) -> str:
     """Get reference designator prefix based on component category."""
     gn_u = str(generic_name or "").strip().upper()
-    mpn_u = str(mpn or "").strip().upper()
-    if gn_u == "CAN_TJA1051" or "TJA1051" in mpn_u:
-        return "U"
     if gn_u.startswith("XTAL_"):
-        return "X"
+        return "Y"  # IEEE 315 / KiCad convention for crystals (matches the category map)
     for prefix, rfx in _GENERIC_NAME_PREFIXES:
         if gn_u.startswith(prefix):
             return rfx
@@ -113,3 +110,33 @@ def get_refdes_prefix(
         if key in cat_lower:
             return prefix
     return "U"  # Default to IC prefix
+
+
+#: Schematic-only symbols: they anchor ERC (PWR_FLAG) but are not physical parts, so they
+#: must not reach the netlist, BOM or PCB.
+_VIRTUAL_PART_NAMES = frozenset({"PWR_FLAG"})
+
+
+def is_virtual_part(part: object) -> bool:
+    """True for schematic-only parts (``PWR_FLAG`` / ``power:*`` symbols)."""
+    if part is None:
+        return False
+    for attr in ("name", "value"):
+        if str(getattr(part, attr, "") or "").strip().upper() in _VIRTUAL_PART_NAMES:
+            return True
+    fields = getattr(part, "fields", None)
+    if isinstance(fields, dict):
+        sym = str(fields.get("kicad_symbol") or "").strip()
+        if sym.lower().startswith("power:"):
+            return True
+    return False
+
+
+def find_duplicate_refdes(refs) -> dict[str, int]:
+    """Return ``{refdes: count}`` for every designator used more than once."""
+    counts: dict[str, int] = {}
+    for r in refs:
+        key = str(r or "").strip()
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return {r: n for r, n in counts.items() if n > 1}

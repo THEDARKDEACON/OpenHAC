@@ -7,7 +7,7 @@ These classes manage electrical connectivity and grouping without external EDA d
 from __future__ import annotations
 
 import logging
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from openhac.core.part import Pin
 
@@ -20,9 +20,6 @@ class Net:
     Replaces SKiDL's Net class. Tracks connected pins and generates
     netlist entries.
     """
-    
-    # Class-level counter for auto-naming
-    _counter = 0
     
     def __new__(cls, name: Optional[str] = None):
         """Enable name-based singleton lookup in the default circuit."""
@@ -41,14 +38,17 @@ class Net:
             return
             
         if name is None:
-            # Auto-generate name like SKiDL does: _1, _2, etc.
-            Net._counter += 1
-            name = f"_{Net._counter}"
+            # Auto-name like SKiDL (_1, _2, ...), counted per circuit so concurrent
+            # DesignContexts do not share (or race on) one process-wide counter.
+            from openhac.core.circuit import get_active_circuit
+
+            name = get_active_circuit().next_anon_net_name()
         
         self.name = name
         self.pins: list[Pin] = []
         self.code: Optional[int] = None  # Assigned by Circuit
-        self.current_a: float = 0.0  # Current in Amperes for IPC-2152 trace width
+        self.current_a: float = 0.0  # Current in Amperes for IPC-2221 trace width
+        self.voltage_v: float = 0.0  # Nominal voltage for ElectricalContext / derating
         self.guard_net: Optional[Net] = None
         self._openhac_net_type: str | None = None
         self.domain: Optional[Any] = None
@@ -61,11 +61,34 @@ class Net:
         except (ImportError, AttributeError):
             pass
         
+    @classmethod
+    def fresh(cls, name: str) -> "Net":
+        """A new net that never joins an existing net by name.
+
+        ``Net("X")`` deliberately returns the circuit's existing ``X`` (global names such
+        as ``GND``). Module-internal nets must not: two instances of a module would share
+        ``P1``/``VCC``/``TX`` and short their parts together. ``fresh`` appends ``_2``,
+        ``_3``... until the name is unused in the active circuit.
+        """
+        from openhac.core.circuit import get_active_circuit
+
+        taken = {getattr(n, "name", None) for n in getattr(get_active_circuit(), "nets", [])}
+        candidate, i = name, 2
+        while candidate in taken:
+            candidate = f"{name}_{i}"
+            i += 1
+        return cls(candidate)
+
     def set_current(self, amps: float) -> Net:
         """Define the expected maximum current on this net (in Amperes).
-        Used for physics-based DRC trace width generation via IPC-2152.
+        Used for physics-based DRC trace width generation via IPC-2221.
         """
         self.current_a = float(amps)
+        return self
+
+    def set_voltage(self, v: float) -> Net:
+        """Declare the nominal voltage on this net (volts)."""
+        self.voltage_v = float(v)
         return self
 
     def wrap_guard_ring(self, guard_net: "Net") -> Net:
@@ -77,10 +100,23 @@ class Net:
         return self
         
     def add_pin(self, pin: Pin):
-        """Connect a pin to this net."""
+        """Connect a pin to this net (detaches from any previous net, including NC)."""
+        prev = getattr(pin, "net", None)
+        if prev is not None and prev is not self:
+            try:
+                prev.remove_pin(pin)
+            except Exception:
+                pass
+        # If pin.net was overwritten without remove_pin, scrub stale NC membership.
+        stale = getattr(pin, "net", None)
+        if stale is not None and stale is not self:
+            try:
+                stale.remove_pin(pin)
+            except Exception:
+                pin.net = None
         if pin not in self.pins:
             self.pins.append(pin)
-            pin.net = self
+        pin.net = self
 
     def remove_pin(self, pin: Pin) -> None:
         """Disconnect a pin (VAR-001 DNP)."""
@@ -194,24 +230,36 @@ if TYPE_CHECKING:
 
 class _NCNet(Net):
     """Special net representing a 'No Connect' explicitly.
-    
+
     Pins connected to this net are ignored in DRC checks for unconnected pins.
+    ``NC`` is one object, but its pin list belongs to the active circuit: a process-wide
+    list let no-connect pins from one design (or DesignContext) leak into the next.
     """
+
     def __init__(self):
         super().__init__(name="__NOCONNECT")
+
+    @property  # type: ignore[override]
+    def pins(self) -> list:
+        from openhac.core.circuit import get_active_circuit
+
+        return get_active_circuit().nc_pins
+
+    @pins.setter
+    def pins(self, value) -> None:
+        self.pins[:] = list(value)
     
     def __add__(self, other: Net | Pin) -> Net:
-        if isinstance(other, Pin):
-            other.net = self
-            if other not in self.pins:
-                self.pins.append(other)
+        from openhac.core.part import Pin as PinType
+
+        if isinstance(other, PinType):
+            # Pin += NC: park on NC (detaches from any prior real net via add_pin).
+            self.add_pin(other)
             return self
-        elif isinstance(other, Net):
-            # Special case: NC net should NEVER merge with or swallow other nets.
-            # If someone tries to connect a net to NC, we just return the other net
-            # or ignore it depending on the direction. 
-            # In OpenHaC, if a pin is already on NC and then connected to a Net,
-            # we should move the pin to the Net instead of merging NC into the Net.
+        if isinstance(other, Net):
+            # NC += real_net: never merge NC into a signal. Callers that hit this
+            # path (pin already on NC, then pin += signal) must move the pin off NC
+            # in Pin.__add__; returning *other* alone used to leave the pin on both.
             return other
         return super().__add__(other)
 

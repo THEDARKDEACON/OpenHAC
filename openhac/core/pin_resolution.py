@@ -215,6 +215,11 @@ def generate_generic_pins(comp_data: dict) -> list[Pin]:
         return [Pin("1", "pwr", "power_out")]
     package = comp_data.get("package", "")
     pin_count = estimate_pin_count(package)
+    if not pin_count:
+        raise OpenHaCError(
+            f"No pinout for {comp_data.get('generic_name')!r} and its package {package!r} does not "
+            "state a pin count. Add the part's pinout (catalog overlay / seed) or pass pins=."
+        )
     return [Pin(str(i), f"Pin_{i}", "bidirectional") for i in range(1, pin_count + 1)]
 
 
@@ -242,147 +247,58 @@ _TWO_PIN_CHIP_PACKAGES = frozenset(
 )
 
 
-def estimate_pin_count(package: str) -> int:
-    """Estimate number of pins from package name."""
+def estimate_pin_count(package: str) -> int | None:
+    """Pad count stated by a package name (``SOIC-8`` → 8, ``0603`` → 2), else None.
+
+    Only counts that the package name states are returned. There is no default: the old
+    fallbacks (8 pins for anything unknown, and the companion helpers that guessed a
+    package and a KiCad footprint from a pin count) produced plausible but wrong parts.
+    """
     if not package:
-        return 2
+        return None
     pkg = str(package).strip()
     compact = re.sub(r"[^0-9A-Za-z]", "", pkg).upper()
     if compact in _TWO_PIN_CHIP_PACKAGES or re.fullmatch(r"\d{4}", pkg):
         return 2
-    pkg_u = pkg.upper()
-    if any(x in pkg_u for x in ("SOT-23", "SOT23")) and "223" not in pkg_u.replace("-", ""):
+    pkg_u = pkg.upper().replace("-", "")
+    if pkg_u in ("SOT23", "SOT23F"):
         return 3
-    if any(x in pkg_u for x in ("SOT-223", "SOT223")):
-        return 4
-    # QFN-10 / SOIC-8: pin count is the trailing number after a letter prefix.
     prefixed = re.search(r"[A-Za-z].*?(\d+)\s*$", pkg)
     if prefixed:
         n = int(prefixed.group(1))
-        return n if 1 <= n <= 512 else 8
-    match = re.search(r"(\d+)", pkg)
-    if match:
-        n = int(match.group(1))
-        if n > 512:
-            return 2
-        return n
-    return 8
-
-
-def infer_package(pin_count: int) -> str:
-    """Infer package name from pin count."""
-    if pin_count <= 2:
-        return "0805"
-    if pin_count <= 3:
-        return "SOT-23"
-    if pin_count <= 8:
-        return "SOIC-8"
-    if pin_count <= 16:
-        return "QFN-16"
-    return f"QFP-{pin_count}"
-
-
-def _fallback_footprint(pin_count: int) -> str:
-    """Map a pin count to a real KiCad footprint that exists in the installed library.
-    
-    These are generic but valid KiCad standard footprints that are always present
-    under /usr/share/kicad/footprints when KiCad is installed.
-    """
-    if pin_count <= 2:
-        return "Resistor_SMD:R_0805_2012Metric"
-    if pin_count <= 3:
-        return "Package_TO_SOT_SMD:SOT-23"
-    if pin_count <= 5:
-        return "Package_TO_SOT_SMD:SOT-23-5"
-    if pin_count <= 6:
-        return "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
-    if pin_count <= 8:
-        return "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
-    if pin_count <= 14:
-        return "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm"
-    if pin_count <= 16:
-        return "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm"
-    if pin_count <= 20:
-        return "Package_SO:SOIC-20W_7.5x12.8mm_P1.27mm"
-    if pin_count <= 28:
-        return "Package_DIP:DIP-28_W7.62mm"
-    if pin_count <= 32:
-        return "Package_QFP:LQFP-32_7x7mm_P0.8mm"
-    if pin_count <= 48:
-        return "Package_QFP:LQFP-48_7x7mm_P0.5mm"
-    if pin_count <= 64:
-        return "Package_QFP:LQFP-64_10x10mm_P0.5mm"
-    if pin_count <= 100:
-        return "Package_QFP:LQFP-100_14x14mm_P0.5mm"
-    if pin_count <= 128:
-        return "Package_BGA:BGA-128_11.35x13.0mm_Layout16x8_P0.8mm"
-    if pin_count <= 256:
-        return "Package_BGA:BGA-256_17.0x17.0mm_Layout16x16_P1.0mm_Ball0.5mm_Pad0.4mm_NSMD"
-    return "Package_BGA:BGA-256_17.0x17.0mm_Layout16x16_P1.0mm_Ball0.5mm_Pad0.4mm_NSMD"
+        return n if 1 <= n <= 2048 else None
+    return None
 
 
 def create_comp_data_from_explicit_pins(
     generic_name: str,
     pins: dict,
-    db: "DatabaseManager | None" = None,
+    db: "DatabaseManager | None" = None,  # noqa: ARG001 — kept for API compatibility
 ) -> dict:
-    """Create minimal component data from explicit pin definitions.
+    """Component record for a part defined only by ``pins=`` in the design.
 
-    Optionally caches the record in *db* for reuse.
+    Contains exactly what the design stated: the pinout. Package, footprint and MPN are
+    left empty (pass ``footprint=`` on the Component); they used to be guessed from the
+    pin count (8 pins → SOIC-8) and the guess was cached into the catalog as if verified.
     """
     pinout = [
         {
             "num": str(k),
-            "name": v[0] if isinstance(v, tuple) else v,
-            "type": v[1] if isinstance(v, tuple) else "bidirectional",
+            "name": (v[0] if isinstance(v, (tuple, list)) and v else v) if not isinstance(v, dict) else v.get("name", k),
+            "type": (v[1] if isinstance(v, (tuple, list)) and len(v) > 1 else "bidirectional"),
         }
         for k, v in pins.items()
     ]
-
-    pin_count = len(pins)
-    package = infer_package(pin_count)
-
-    comp_data = {
+    return {
         "generic_name": generic_name,
-        "mpn": generic_name.split("_")[-1] if "_" in generic_name else generic_name,
+        "mpn": "",
         "manufacturer": "",
-        "description": f"User-defined component with {pin_count} pins",
-        "category": "unknown",
-        "package": package,
-        "kicad_symbol": f"Device:IC_Generic",
-        "kicad_footprint": _fallback_footprint(pin_count),
+        "description": f"Design-defined component with {len(pins)} pins",
+        "category": "",
+        "package": "",
+        "kicad_symbol": "",
+        "kicad_footprint": "",
         "pinout_json": json.dumps(pinout),
     }
 
-    if db is not None:
-        try:
-            db.insert_component(comp_data, ignore_duplicate=True)
-            logger.info("Created component '%s' with %s explicit pins", generic_name, pin_count)
-        except Exception as e:
-            logger.warning("Could not cache component '%s': %s", generic_name, e)
 
-    return comp_data
-
-
-def generate_fallback_pins(comp_data: dict) -> list[Pin]:
-    """Generate generic pins based on footprint as last resort."""
-    footprint = comp_data.get("kicad_footprint", "").lower()
-
-    # SOIC/SOP packages
-    match = re.search(r'so(?:ic|-)?(?:\D+)?(\d+)', footprint)
-    if match:
-        count = int(match.group(1))
-        return [Pin(str(i), str(i), "bidirectional") for i in range(1, count + 1)]
-
-    # QFN/QFP packages
-    match = re.search(r'q(?:fn|fp)-?(?:\D+)?(\d+)', footprint)
-    if match:
-        count = int(match.group(1))
-        return [Pin(str(i), str(i), "bidirectional") for i in range(1, count + 1)]
-
-    # Passive components (resistors, capacitors, inductors, LEDs, diodes)
-    if any(x in footprint for x in ['_r_', '_c_', '_l_', 'led_', 'd_']):
-        return [Pin("1", "1", "passive"), Pin("2", "2", "passive")]
-
-    # Default: 8 pins
-    return [Pin(str(i), str(i), "bidirectional") for i in range(1, 9)]

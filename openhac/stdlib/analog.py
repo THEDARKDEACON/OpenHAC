@@ -5,7 +5,7 @@ OpAmps, ADCs, and DACs.
 """
 
 from openhac.core.base import Component, Module
-from openhac.stdlib.passives import _ParametricMixin, Capacitor
+from openhac.stdlib.passives import _ParametricMixin
 from openhac.core.net import Net
 
 
@@ -51,8 +51,8 @@ class OpAmp(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Amplifier_Operational"
 
-        self.vcc = Net("VCC")
-        self.vee = Net("VEE") # GND or negative rail
+        self.vcc = Net.fresh(f"{self.name}_VCC")
+        self.vee = Net.fresh(f"{self.name}_VEE") # GND or negative rail
         
         self.ic["V+"] += self.vcc
         self.ic["V-"] += self.vee
@@ -87,14 +87,9 @@ class ADC(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: ADS1115 (16-bit I2C), MCP3008 (10-bit SPI)
-            generic_name = "ADS1115" if interface == "I2C" else "MCP3008"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -102,7 +97,7 @@ class ADC(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Analog_ADC"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         
         self.ic["VDD"] += self.vcc
@@ -134,13 +129,9 @@ class InstrumentationAmp(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            generic_name = "AD8221" # common example
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -171,13 +162,9 @@ class AnalogSwitch(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            generic_name = "74HC4051" if channels > 1 else "TS5A3159"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -208,13 +195,9 @@ class Comparator(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            generic_name = "LM393" if channels == 2 else "TLV3201"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -227,4 +210,7 @@ class VoltageToFrequency(Module, _ParametricMixin):
     """Parametric Voltage-to-Frequency Converter."""
 
     def __init__(self, **kwargs):
-        super().__init__("VFC")
+        raise NotImplementedError(
+            "VoltageToFrequency has no implementation yet (it used to return an empty module). Select a part "
+            "with Component(\"<part>\") and wire it with openhac.core.pin_roles.connect_role."
+        )

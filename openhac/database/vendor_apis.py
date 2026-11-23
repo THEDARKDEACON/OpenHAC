@@ -129,7 +129,6 @@ class APICache:
     
     def set_pinout(self, vendor: str, mpn: str, pinout: list[dict]):
         """Cache pinout data for a component."""
-        import sqlite3
         key = self._make_key(f"{vendor}:pinout", mpn)
         
         # Default TTL: 30 days for pinout (doesn't change often)
@@ -146,7 +145,6 @@ class APICache:
 
     def get(self, vendor: str, mpn: str) -> Optional[dict]:
         """Get cached response if not expired."""
-        import sqlite3
         key = self._make_key(vendor, mpn)
 
         with self._lock:
@@ -167,7 +165,6 @@ class APICache:
 
     def set(self, vendor: str, mpn: str, response: dict, ttl: Optional[int] = None):
         """Cache an API response."""
-        import sqlite3
         if ttl is None:
             ttl = self.ttl
 

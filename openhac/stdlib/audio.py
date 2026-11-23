@@ -5,7 +5,7 @@ Amplifiers and microphones.
 """
 
 from openhac.core.base import Component, Module
-from openhac.stdlib.passives import _ParametricMixin, Capacitor
+from openhac.stdlib.passives import _ParametricMixin
 from openhac.core.net import Net
 
 
@@ -34,14 +34,9 @@ class AudioAmp(Module, _ParametricMixin):
         )
 
         if comp_data is None:
-            # Common parts: LM4871, PAM8302
-            generic_name = "LM4871"
-            comp_data = db.get_component(generic_name)
-            if comp_data is None:
-                comp_data = Component._live_lookup(generic_name)
-            if comp_data is None:
-                self._raise_not_found(desc)
-            was_fallback = True
+            # No vendor-specific substitute on a catalog miss (this used to fall back to a
+            # hard-coded part); add a matching row to the catalog or pass the part explicitly.
+            self._raise_not_found(desc)
 
         if was_fallback:
             self._warn_soft_fallback(desc, comp_data)
@@ -49,7 +44,7 @@ class AudioAmp(Module, _ParametricMixin):
         self.ic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.ic.lib = "Amplifier_Audio"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         
         self.ic["VDD"] += self.vcc
@@ -95,7 +90,7 @@ class Microphone(Module, _ParametricMixin):
         self.mic = self.add(Component(comp_data["generic_name"], comp_data=comp_data, **kwargs))
         self.mic.lib = "Audio"
 
-        self.vcc = Net("VCC")
+        self.vcc = Net.fresh(f"{self.name}_VCC")
         self.gnd = Net("GND")
         
         self.mic["VDD"] += self.vcc

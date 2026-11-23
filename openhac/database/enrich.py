@@ -18,91 +18,6 @@ logger = logging.getLogger("openhac.enrich")
 
 _VENDOR_API_WARNED = False
 
-# Universal 3D Asset Overrides for standard modules
-# These map LCSC SKUs OR Generic Names to high-fidelity community-verified STEP files and footprints
-PHYSICAL_ASSET_OVERRIDES = {
-    "C2114620": { # Raspberry Pi 5 8GB (LCSC)
-        "footprint": "Connector_PinHeader_2.54mm:PinHeader_2x20_P2.54mm_Vertical",
-    },
-    "C2344710": { # Teensy 4.1 (LCSC)
-        "footprint": "Connector_PinHeader_2.54mm:PinHeader_2x24_P2.54mm_Vertical",
-    },
-    "C2991758": { # XT90-S
-        "footprint": "Connector_AMASS:AMASS_XT90-S_1x02_P15.50mm_Vertical",
-    },
-    "Raspberry_Pi_5_8GB": {
-        "sku": "C2114620",
-        "footprint": "Connector_PinHeader_2.54mm:PinHeader_2x20_P2.54mm_Vertical",
-    },
-    "Teensy_4.1": {
-        "sku": "C2344710",
-        "footprint": "Connector_PinHeader_2.54mm:PinHeader_2x24_P2.54mm_Vertical",
-    },
-    "Turnigy_Graphene_4S": {
-        "sku": "C2991758",
-        "footprint": "Connector_AMASS:AMASS_XT90-S_1x02_P15.50mm_Vertical",
-    }
-}
-
-# Semantic Pinout Library for High-Fidelity Modules
-SEMANTIC_PINOUTS = {
-    "Raspberry_Pi_5": [
-        {"num": "1", "name": "3.3V", "type": "power_in"}, {"num": "2", "name": "5V", "type": "power_in"},
-        {"num": "3", "name": "SDA1", "type": "bidirectional"}, {"num": "4", "name": "5V", "type": "power_in"},
-        {"num": "5", "name": "SCL1", "type": "bidirectional"}, {"num": "6", "name": "GND", "type": "power_in"},
-        {"num": "7", "name": "GPIO4", "type": "bidirectional"}, {"num": "8", "name": "UART_TX0", "type": "output"},
-        {"num": "9", "name": "GND", "type": "power_in"}, {"num": "10", "name": "UART_RX0", "type": "input"},
-        {"num": "11", "name": "GPIO17", "type": "bidirectional"}, {"num": "12", "name": "PWM18", "type": "bidirectional"},
-        {"num": "13", "name": "GPIO27", "type": "bidirectional"}, {"num": "14", "name": "GND", "type": "power_in"},
-        {"num": "15", "name": "GPIO22", "type": "bidirectional"}, {"num": "16", "name": "GPIO23", "type": "bidirectional"},
-        {"num": "17", "name": "3.3V", "type": "power_in"}, {"num": "18", "name": "GPIO24", "type": "bidirectional"},
-        {"num": "19", "name": "MOSI0", "type": "bidirectional"}, {"num": "20", "name": "GND", "type": "power_in"},
-        {"num": "21", "name": "MISO0", "type": "bidirectional"}, {"num": "22", "name": "GPIO25", "type": "bidirectional"},
-        {"num": "23", "name": "SCLK0", "type": "bidirectional"}, {"num": "24", "name": "CE0", "type": "bidirectional"},
-        {"num": "25", "name": "GND", "type": "power_in"}, {"num": "26", "name": "CE1", "type": "bidirectional"},
-        {"num": "27", "name": "ID_SD", "type": "bidirectional"}, {"num": "28", "name": "ID_SC", "type": "bidirectional"},
-        {"num": "29", "name": "GPIO5", "type": "bidirectional"}, {"num": "30", "name": "GND", "type": "power_in"},
-        {"num": "31", "name": "GPIO6", "type": "bidirectional"}, {"num": "32", "name": "PWM12", "type": "bidirectional"},
-        {"num": "33", "name": "PWM13", "type": "bidirectional"}, {"num": "34", "name": "GND", "type": "power_in"},
-        {"num": "35", "name": "MISO1", "type": "bidirectional"}, {"num": "36", "name": "CE2", "type": "bidirectional"},
-        {"num": "37", "name": "GPIO26", "type": "bidirectional"}, {"num": "38", "name": "MOSI1", "type": "bidirectional"},
-        {"num": "39", "name": "GND", "type": "power_in"}, {"num": "40", "name": "SCLK1", "type": "bidirectional"}
-    ],
-    "Teensy_4.1": [
-        {"num": "1", "name": "GND", "type": "power_in"}, {"num": "2", "name": "0_RX1", "type": "bidirectional"},
-        {"num": "3", "name": "1_TX1", "type": "bidirectional"}, {"num": "4", "name": "2_OUT2", "type": "bidirectional"},
-        {"num": "5", "name": "3_CAN_TX", "type": "bidirectional"}, {"num": "6", "name": "4_CAN_RX", "type": "bidirectional"},
-        {"num": "7", "name": "5_OUT1", "type": "bidirectional"}, {"num": "8", "name": "6_OUT1B", "type": "bidirectional"},
-        {"num": "9", "name": "7_RX2", "type": "bidirectional"}, {"num": "10", "name": "8_TX2", "type": "bidirectional"},
-        {"num": "11", "name": "9_OUT1C", "type": "bidirectional"}, {"num": "12", "name": "10_CS", "type": "bidirectional"},
-        {"num": "13", "name": "11_MOSI", "type": "bidirectional"}, {"num": "14", "name": "12_MISO", "type": "bidirectional"},
-        {"num": "15", "name": "VUSB", "type": "power_in"}, {"num": "16", "name": "VBAT", "type": "power_in"},
-        {"num": "17", "name": "3.3V", "type": "power_in"}, {"num": "18", "name": "GND", "type": "power_in"},
-        {"num": "19", "name": "PROGRAM", "type": "input"}, {"num": "20", "name": "ON_OFF", "type": "input"},
-        {"num": "21", "name": "13_SCK", "type": "bidirectional"}, {"num": "22", "name": "14_A0", "type": "bidirectional"},
-        {"num": "23", "name": "15_A1", "type": "bidirectional"}, {"num": "24", "name": "16_A2", "type": "bidirectional"},
-        {"num": "25", "name": "17_A3", "type": "bidirectional"}, {"num": "26", "name": "18_SDA", "type": "bidirectional"},
-        {"num": "27", "name": "19_SCL", "type": "bidirectional"}, {"num": "28", "name": "20_A6", "type": "bidirectional"},
-        {"num": "29", "name": "21_A7", "type": "bidirectional"}, {"num": "30", "name": "22_A8", "type": "bidirectional"},
-        {"num": "31", "name": "23_A9", "type": "bidirectional"}, {"num": "32", "name": "3.3V", "type": "power_in"},
-        {"num": "33", "name": "GND", "type": "power_in"}, {"num": "34", "name": "VIN", "type": "power_in"},
-        {"num": "35", "name": "24_A10", "type": "bidirectional"}, {"num": "36", "name": "25_A11", "type": "bidirectional"},
-        {"num": "37", "name": "26_A12", "type": "bidirectional"}, {"num": "38", "name": "27_A13", "type": "bidirectional"},
-        {"num": "39", "name": "28_RX7", "type": "bidirectional"}, {"num": "40", "name": "29_TX7", "type": "bidirectional"},
-        {"num": "41", "name": "30_RX8", "type": "bidirectional"}, {"num": "42", "name": "31_TX8", "type": "bidirectional"},
-        {"num": "43", "name": "32_OUT1D", "type": "bidirectional"}, {"num": "44", "name": "33_MISO2", "type": "bidirectional"},
-        {"num": "45", "name": "34_DAT1", "type": "bidirectional"}, {"num": "46", "name": "35_DAT0", "type": "bidirectional"},
-        {"num": "47", "name": "36_CLK", "type": "bidirectional"}, {"num": "48", "name": "37_CMD", "type": "bidirectional"}
-    ]
-}
-
-def _get_override_asset(key: str) -> dict[str, str] | None:
-    val = PHYSICAL_ASSET_OVERRIDES.get(key)
-    if isinstance(val, str):
-        return PHYSICAL_ASSET_OVERRIDES.get(val)
-    return val
-
-
 def _guess_mpn_tail_from_generic_name(gn: str) -> str | None:
     """Best-effort MPN from ``PREFIX_MPN`` style generic names (e.g. ``BUCK_TPS63001DRCR`` → ``TPS63001DRCR``)."""
     s = str(gn or "").strip()
@@ -553,54 +468,11 @@ def enrich_component_in_db(
     if not row:
         return EnrichResult(attempted=False, updated=False, vendor=None, reason="not_in_db")
 
-    # [Professional Grade] Force-Apply Asset Overrides (Always runs to fix stale/bad DB data)
+    # Per-part footprint / pinout corrections come from catalog overlays (JSON), not from
+    # tables in this module; see openhac/database/package_catalog_overlays/README.md.
     mpn_eff = str(mpn or (row.get("mpn") if row else "") or "").strip() or None
     sku_eff = str(jlcpcb_sku or (row.get("supplier_sku") if row else "") or "").strip() or None
-    sku_to_gen = (sku_eff if (sku_eff and sku_eff.upper().startswith("C") and sku_eff[1:].isdigit()) else None) or sku_eff or mpn_eff
-    
-    override = _get_override_asset(sku_to_gen) or _get_override_asset(gn)
-    if override and override.get("sku"):
-        sku_to_gen = override["sku"]
-        
-    has_override = bool(override)
-    if override:
-        logger.info("Force-applying high-fidelity override for %s", gn)
-        row_update = {}
-        if override.get("footprint"):
-            row_update["kicad_footprint"] = override["footprint"]
-            row_update["footprint_resolved"] = 1
-        
-        # [Professional Grade] Inject Semantic Pinouts for Compute Modules
-        if "Raspberry_Pi_5" in gn:
-            po = SEMANTIC_PINOUTS.get("Raspberry_Pi_5")
-            if po:
-                row_update["pinout_json"] = json.dumps(po)
-                row_update["pinout_source"] = "Professional_Library"
-        elif "Teensy_4.1" in gn:
-            po = SEMANTIC_PINOUTS.get("Teensy_4.1")
-            if po:
-                row_update["pinout_json"] = json.dumps(po)
-                row_update["pinout_source"] = "Professional_Library"
-
-        m3d_url = override.get("model_3d")
-        if m3d_url:
-            try:
-                import urllib.request
-                dest_dir = Path(os.path.expanduser("~/.kiro/openhac/overrides.3dshapes"))
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                # Use SKU or Generic Name to ensure a stable file path for the high-fidelity model
-                safe_name = "".join(c if c.isalnum() else "_" for c in (sku_to_gen or gn))
-                dest_path = dest_dir / f"{safe_name}_{Path(m3d_url).name}"
-                logger.info("Override: Downloading 3D model for %s from %s -> %s", gn, m3d_url, dest_path)
-                if not dest_path.exists():
-                    urllib.request.urlretrieve(m3d_url, str(dest_path))
-                row_update["model_3d_local"] = str(dest_path)
-            except Exception as e:
-                logger.error("Override: Failed to download 3D model for %s: %s", gn, e)
-        if row_update:
-            logger.info("Override Shield: Updating DB integrity fields for %s: %s", gn, list(row_update.keys()))
-            db.update_component_fields(gn, row_update)
-            row = db.get_component(gn) # Refresh local row state
+    has_override = False
 
     existing_po = _pinout_list_from_raw(row.get("pinout_json"))
     row_d = dict(row)
@@ -652,10 +524,7 @@ def enrich_component_in_db(
             if not jlc_eff and easyeda_sku.upper().startswith("C") and easyeda_sku[1:].isdigit():
                 jlc_eff = easyeda_sku
             sku_to_gen = jlc_eff or sku_eff or mpn_eff
-            
-            # Use the SKU from the override if it was mapped
-            if override and override.get("sku"):
-                sku_to_gen = override["sku"]
+
 
             if sku_to_gen and str(sku_to_gen).startswith("C") and not m3d_exists:
                 from openhac.database.easyeda_integration import generate_footprint_from_lcsc

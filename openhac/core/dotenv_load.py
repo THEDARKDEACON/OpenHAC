@@ -62,7 +62,14 @@ def _apply_env_file(path: Path, *, override: bool) -> int:
 
 
 def load_repo_dotenv(*, quiet: bool = True) -> None:
-    """Load ``REPO/.env`` then ``REPO/.env.local`` if present."""
+    """Load ``REPO/.env`` then ``REPO/.env.local`` if present.
+
+    ``OPENHAC_NO_DOTENV=1`` skips both, for hermetic runs (the benchmark) that must not pick
+    up a developer's local settings such as ``OPENHAC_FREEROUTING_GUI=1``, which ``.env``
+    forces over shell exports.
+    """
+    if (os.environ.get("OPENHAC_NO_DOTENV") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return
     root = _repo_root()
     n = _apply_env_file(root / ".env", override=False)
     n += _apply_env_file(root / ".env.local", override=True)
