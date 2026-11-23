@@ -1,6 +1,7 @@
 import logging
 import math
 import os
+from typing import Any
 
 from openhac.compiler.layout_constraints import add_bbox_minimum_gap, add_center_l1_max
 from openhac.core.base import LayoutGenerationError
@@ -120,30 +121,39 @@ def solve_placement(board):
     logger.info("Running Z3 SMT Spatial Solver...")
     compact = _z3_compact_enabled()
     try:
-        from z3 import Solver, Int, sat, Or, And
+        from z3 import Int, Or, Solver, sat
 
         if compact:
             from z3 import Optimize
     except ImportError:
         logger.warning("Z3 solver not installed. Skipping algorithmic placement.")
         return False
+    from openhac.compiler.footprint_geometry import footprint_size_mm
+    from openhac.core.base import Module
+
     for mod in all_mods:
         if mod.width == 10.0 and mod.height == 10.0:
+            # Module area from the real footprint courtyards (was: guesses keyed on
+            # footprint-name substrings such as "QFN" = 100 mm^2).
             area = 0.0
+            unknown = []
             for child in mod.components:
-                from openhac.core.base import Module
                 if isinstance(child, Module):
                     continue
                 part = getattr(child, "part", None)
-                if part:
-                    fp = str(getattr(part, "footprint", "")).upper()
-                    if "0402" in fp or "0201" in fp: area += 4.0
-                    elif "0603" in fp or "0805" in fp: area += 8.0
-                    elif "QFN" in fp or "QFP" in fp or "BGA" in fp: area += 100.0
-                    elif "CONN" in fp: area += 150.0
-                    else: area += 20.0
+                if part is None:
+                    continue
+                size = footprint_size_mm(str(getattr(part, "footprint", "") or ""))
+                if size is None:
+                    unknown.append(str(getattr(part, "refdes", "?")))
+                    continue
+                area += size[0] * size[1]
+            if unknown:
+                logger.warning(
+                    "Module %s: no footprint geometry for %s; its size excludes them.", mod.name, unknown
+                )
             if area > 0:
-                side = math.sqrt(area) * 1.2
+                side = math.sqrt(area) * 1.2  # 20 % routing margin over the courtyard sum
                 mod.width = max(10.0, side)
                 mod.height = max(10.0, side)
 
@@ -295,14 +305,28 @@ def solve_placement(board):
             mod, edge = args
             if id(mod) not in z3_ids:
                 continue
+            # Satellites must never be edge-pinned (UsbCcStraps matching "usb", etc.).
+            if getattr(mod, "_z3_skip", False) or getattr(mod, "_placement_anchor", None) is not None:
+                continue
+            # Must match the per-module board-margin used in bounds (z3_y >= em).
+            # Pinning to 0 while requiring >= em is an immediate UNSAT.
+            base_margin = float(getattr(board, "bbox_padding_mm", 5.0) or 5.0)
+            if "SENSOR" in str(getattr(mod, "name", "")).upper() or any(
+                getattr(c, "current_a", 0) > 10.0 for c in getattr(mod, "components", []) or []
+            ):
+                em = int(math.ceil(base_margin * 1.5))
+            else:
+                em = int(math.ceil(base_margin))
+            bw = int(math.floor(float(board.size_mm[0])))
+            bh = int(math.floor(float(board.size_mm[1])))
             if edge == 'TOP':
-                solver.add(mod.z3_y == 0)
+                solver.add(mod.z3_y == em)
             elif edge == 'BOTTOM':
-                solver.add(mod.z3_y + _ceil_mm(mod.height) == board.size_mm[1])
+                solver.add(mod.z3_y + _ceil_mm(mod.height) == bh - em)
             elif edge == 'LEFT':
-                solver.add(mod.z3_x == 0)
+                solver.add(mod.z3_x == em)
             elif edge == 'RIGHT':
-                solver.add(mod.z3_x + _ceil_mm(mod.width) == board.size_mm[0])
+                solver.add(mod.z3_x + _ceil_mm(mod.width) == bw - em)
         elif typ == 'exact_center':
             item = args[0]
             if id(item) not in z3_ids:
@@ -508,7 +532,6 @@ def _hard_fail_unsat(board) -> bool:
 
 
 def generate_layout(netlist_path: str, output_pcb_path: str, board):
-    size_mm = board.size_mm
     logger.info(f"Generating physical layout for {netlist_path} -> {output_pcb_path}")
 
     assert_footprint_pin_pad_or_raise(board)
@@ -529,7 +552,8 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
     else:
         try:
             placed = bool(solve_placement_with_relaxation(board, max_relaxations=2))
-        except LayoutGenerationError as e:
+        except LayoutGenerationError as first_err:
+            err: LayoutGenerationError = first_err
             enlarge = (os.environ.get("OPENHAC_LAYOUT_ENLARGE_ON_UNSAT") or "1").strip().lower() not in (
                 "0",
                 "false",
@@ -543,20 +567,19 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
                     factor = 1.25
                 factor = min(max(factor, 1.05), 2.0)
                 _enlarge_board_once(board, factor=factor)
-                size_mm = board.size_mm
                 try:
                     placed = bool(solve_placement_with_relaxation(board, max_relaxations=1))
-                except LayoutGenerationError as e2:
-                    e = e2
+                except LayoutGenerationError as retry_err:
+                    err = retry_err
                     placed = False
             if not placed:
                 if _hard_fail_unsat(board):
                     raise LayoutGenerationError(
-                        f"{e} (hard-fail after enlarge; set OPENHAC_LAYOUT_HARD_FAIL_UNSAT=0 for grid fallback)"
-                    ) from e
+                        f"{err} (hard-fail after enlarge; set OPENHAC_LAYOUT_HARD_FAIL_UNSAT=0 for grid fallback)"
+                    ) from err
                 logger.warning(
                     "Layout UNSAT after enlarge; using grid fallback (never pile at 5,5). Original: %s",
-                    e,
+                    err,
                 )
                 from openhac.compiler.cluster_affinity import apply_grid_fallback_placement
 
@@ -612,6 +635,9 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
 
             try:
                 apply_physics_net_classes(pcb, board, pcbnew)
+                from openhac.compiler.pcb_physics import apply_fab_via_floor
+
+                apply_fab_via_floor(pcb, board, pcbnew)
             except Exception as e:
                 try:
                     goal = str(getattr(board, "effective_compile_goal", lambda: "")()).strip().lower()
@@ -642,14 +668,45 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
                 edge_margin = float(os.environ.get("OPENHAC_AUTO_BOARD_MIN_EDGE_MARGIN_MM") or "4")
             except Exception:
                 edge_margin = 4.0
-            legalize_placed_footprints(
-                pcb,
-                pcbnew,
-                board,
+            frozen_refs: set[str] = set((getattr(overlay, "footprints", None) or {}))
+            from openhac.compiler.global_place import apply_fixed_parts
+
+            frozen_refs |= apply_fixed_parts(pcb, pcbnew, board)  # Board.place_at
+            legal_kw: dict[str, Any] = dict(
                 gap_mm=max(0.4, gap_mm),
                 margin_mm=max(margin_mm, min(edge_margin, 4.0)),
-                frozen_refs=set((getattr(overlay, "footprints", None) or {})),
+                frozen_refs=frozen_refs,
             )
+            # Part-level global placement (connectivity, rotations, connectors on the edge)
+            # replaces the room-by-room shelf pack when the board has no absolute-coordinate
+            # intents (keepouts, mounting holes, artwork overlay).
+            from openhac.compiler.global_place import global_place_enabled, global_place_pcb, global_place_supported
+
+            ok_global, why_not = global_place_supported(board, overlay)
+            if global_place_enabled() and ok_global:
+                try:
+                    gp_gap = float(os.environ.get("OPENHAC_GLOBAL_PLACE_GAP_MM") or "1.0")
+                    global_place_pcb(pcb, pcbnew, board, gap=max(0.4, gp_gap), inset=max(0.5, margin_mm),
+                                     frozen=frozen_refs)
+                except Exception as e:
+                    logger.warning("Global placement skipped (module floorplan kept): %s", e)
+            elif global_place_enabled():
+                logger.info("Global placement not used: %s", why_not)
+            legalize_placed_footprints(pcb, pcbnew, board, **legal_kw)
+            # Pin-aware refinement on the legal layout: decoupling caps beside their supply
+            # pins, crystals at XIN/XOUT, small passives beside the pad they serve. Parts only
+            # take free spots, so the second legalisation just shrink-wraps the outline.
+            if (os.environ.get("OPENHAC_PCB_PIN_AFFINITY") or "1").strip().lower() not in ("0", "false", "no", "off"):
+                try:
+                    from openhac.compiler.pin_affinity import refine_pcb_pin_affinity
+
+                    stats = refine_pcb_pin_affinity(
+                        pcb, pcbnew, board, gap=max(0.4, gap_mm), frozen=frozen_refs,
+                    )
+                    if any(stats.values()):
+                        legalize_placed_footprints(pcb, pcbnew, board, **legal_kw)
+                except Exception as e:
+                    logger.warning("Pin-affinity placement skipped: %s", e)
             apply_mounting_hole_intents(pcb, board, pcbnew)
             # ABC-002: defer pours until after FreeRouting when requested so plane nets
             # get tracks (FreeRouting often skips nets that already have copper zones).
@@ -695,9 +752,12 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
             
         logger.info("Board outline and footprints generated successfully.")
         return pcb
-    except Exception as e:
-        logger.error(f"KiCad PCBNew API failed or unavailable: {e}")
+    except LayoutGenerationError:
+        raise  # already specific (e.g. FAB-003 missing footprint); do not blame pcbnew
+    except ImportError as e:
         raise LayoutGenerationError(
-            "Could not generate KiCad PCB (pcbnew unavailable or failed). "
-            "Install KiCad with Python bindings and ensure KICAD_*_SYMBOL_DIR / fp tables are set."
+            f"Could not generate KiCad PCB: pcbnew is not importable ({e}). "
+            "Install KiCad with Python bindings."
         ) from e
+    except Exception as e:
+        raise LayoutGenerationError(f"Could not generate KiCad PCB: {type(e).__name__}: {e}") from e

@@ -3,5 +3,10 @@
   "min_trace_width_mm": 0.1524,
   "min_trace_clearance_mm": 0.1524,
   "min_via_drill_mm": 0.33,
-  "min_edge_clearance_mm": 0.254
+  "min_edge_clearance_mm": 0.254,
+  "layers": [
+    2
+  ],
+  "min_annular_ring_mm": 0.1016,
+  "min_hole_mm": 0.33
 }

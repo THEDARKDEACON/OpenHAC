@@ -7,7 +7,6 @@ of the compiled hardware graph before physical layout begins.
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import openhac.core.circuit
 from openhac.core.board import Board

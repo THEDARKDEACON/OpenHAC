@@ -1,0 +1,17 @@
+{
+  "name": "jlc",
+  "exporter": "jlc",
+  "comment": "JLCPCB assembly: BOM (Comment, Designator, Footprint, LCSC Part #) and CPL. Rotation offsets are starting points; validate against JLC's orientation guide for your parts.",
+  "required_part_id": "lcsc",
+  "prefer_part_class": "Basic",
+  "rotation_offsets_deg": {
+    "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm": 90.0,
+    "Package_SO:SOIC-8": 90.0,
+    "SOIC-8": 90.0,
+    "Package_TO_SOT_SMD:SOT-23": 180.0,
+    "Package_TO_SOT_SMD:SOT-23-3": 180.0,
+    "SOT-23": 180.0,
+    "SOT-23-3": 180.0,
+    "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm_EP1.45x1.45mm": 0.0
+  }
+}

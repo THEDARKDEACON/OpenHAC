@@ -4,7 +4,9 @@ PCB modules used for schematic/DRC clarity (IC + nearby passives) must not
 float as independent Z3 rooms. This module:
 
 1. Discovers IC↔passive pairs from explicit ``cluster_with``, then a generic
-   ``*LocalCaps`` / ``*Decoupling`` suffix fallback (prefix → parent name).
+   suffix fallback (``*LocalCaps`` / ``*Decoupling`` / ``*Crystal`` / ``*Term`` /
+   ``*Strap`` / ``*LED`` / ``*USBCC`` / … — PRO-032) where the prefix maps to a
+   parent module name.
 2. Optionally merges satellites into the parent AABB for Z3 (hierarchical placer).
 3. Otherwise injects ``constrain_distance_max`` so centers stay nearby.
 4. After Z3, places satellite module origins beside the parent.
@@ -24,7 +26,13 @@ from typing import Any
 logger = logging.getLogger("openhac.cluster_affinity")
 
 _PASSIVE_SUFFIX_RE = re.compile(
-    r"(?P<head>.+?)(?P<suf>LocalCaps?|Decoupling|Decaps?|Passives?|Bypass|Caps)$",
+    r"(?P<head>.+?)(?P<suf>"
+    r"LocalCaps?|Decoupling|Decaps?|Passives?|Bypass|Caps|"
+    r"Crystal|XTAL|Xtal|Osc|Oscillator|"
+    r"Term|Terminati(?:on|ons)|"
+    r"Strap|Straps|LED|Leds|"
+    r"USBCC|UsbCc|CcStrap|CcStraps|Pullups?|Pulldowns?"
+    r")$",
     re.IGNORECASE,
 )
 
@@ -79,20 +87,45 @@ def _find_parent_by_hints(mods: list[Any], satellite: Any, hints: tuple[str, ...
     return scored[0][1]
 
 
+def _cluster_root(mod) -> Any:
+    """Walk ``cluster_with`` chains to the non-satellite root parent.
+
+    Designs often write ``b12.cluster_with(pdn); pdn.cluster_with(batt)``. Merging
+    each link independently leaves intermediate parents ``_z3_skip`` with a room
+    that never enters the floorplan, so satellite offsets stack off-board
+    (negative coords) and Z3 only sees the undersized root AABB.
+    """
+    seen: set[int] = set()
+    cur = mod
+    while True:
+        parent = getattr(cur, "_cluster_parent", None)
+        if parent is None or id(parent) in seen:
+            return cur
+        seen.add(id(cur))
+        cur = parent
+
+
 def discover_cluster_pairs(board) -> list[tuple[Any, Any]]:
-    """Return ``(parent, satellite)`` pairs for affinity / merge."""
+    """Return ``(parent, satellite)`` pairs for affinity / merge.
+
+    Explicit ``cluster_with`` chains are flattened onto the root parent so
+    ``A←B←C`` becomes ``(A,B)`` and ``(A,C)`` (one hierarchical room).
+    """
     mods = _module_list(board)
     pairs: list[tuple[Any, Any]] = []
     seen_sat: set[int] = set()
 
-    # Explicit Module.cluster_with(parent)
+    # Explicit Module.cluster_with(parent) — flatten chains to root.
     for m in mods:
         parent = getattr(m, "_cluster_parent", None)
         if parent is None:
             continue
         if id(m) in seen_sat:
             continue
-        pairs.append((parent, m))
+        root = _cluster_root(parent)
+        if root is m:
+            continue
+        pairs.append((root, m))
         seen_sat.add(id(m))
 
     # Generic suffix: FooLocalCaps → a module whose name contains Foo
@@ -108,7 +141,10 @@ def discover_cluster_pairs(board) -> list[tuple[Any, Any]]:
             continue
         parent = _find_parent_by_hints(mods, m, (head, head[:4] if len(head) >= 4 else head))
         if parent is not None:
-            pairs.append((parent, m))
+            root = _cluster_root(parent)
+            if root is m:
+                continue
+            pairs.append((root, m))
             seen_sat.add(id(m))
 
     return pairs

@@ -38,7 +38,7 @@ def _logical_modules_manifest(board) -> list[dict]:
                 else:
                     p = getattr(c, "part", None)
                     if p is not None:
-                        refs.add(str(getattr(p, "ref", "?")))
+                        refs.add(str(getattr(p, "ref", "?")))  # noqa: B023 — closure is called within this iteration
 
         walk(mod)
         out.append({"name": str(getattr(mod, "name", "?")), "references": sorted(refs)})
@@ -464,14 +464,7 @@ def _write_layout_intent_json(base: Path, project_name: str, board) -> None:
     star_grounds: list[dict] = []
     guard_rings: list[dict] = []
     
-    # Extract zones (usually attached to modules or components, but we'll collect from default_circuit parts)
-    seen_zones = set()
-    for part in getattr(default_circuit, "parts", []) or []:
-        # Need to back-trace to the OpenHaC Component/Module if attached, 
-        # but for the prototype schema emission we will just emit empty arrays 
-        # unless properly populated on the board object itself.
-        pass
-        
+
     for n in getattr(default_circuit, "nets", []) or []:
         if getattr(n, "guard_net", None):
             guard_rings.append({
@@ -705,6 +698,29 @@ def _jit_confidence_histogram_from_circuit() -> dict[str, int]:
     return dict(sorted(hist.items()))
 
 
+def _footprint_confidence_histogram(board) -> dict[str, int]:
+    """PRO-041: count parts by CAT-001 footprint confidence grade."""
+    try:
+        from openhac.compiler.advanced_board_policy import (
+            _part_catalog_row,
+            footprint_confidence_for_row,
+        )
+    except Exception:
+        return {}
+    hist: dict[str, int] = {}
+    try:
+        mods = board._get_all_modules()
+    except Exception:
+        mods = list(getattr(board, "modules", []) or [])
+    for mod in mods:
+        for comp in getattr(mod, "components", []) or []:
+            if hasattr(comp, "components"):
+                continue
+            grade = footprint_confidence_for_row(_part_catalog_row(comp))
+            hist[grade] = hist.get(grade, 0) + 1
+    return dict(sorted(hist.items()))
+
+
 def _stackup_json_summaries(board) -> list[dict]:
     """PCB-004: lightweight parse of referenced ``*.json`` stackup files."""
     out: list[dict] = []
@@ -908,12 +924,19 @@ def _write_diff_pair_constraints_json(
 
 
 def _write_no_autoroute_constraints_json(base: Path, project_name: str, board) -> None:
-    """PCB-007: standalone JSON for nets excluded from OpenHaC autoroute (router / CM tooling)."""
+    """PCB-007 / PRO-003: standalone JSON for nets excluded from OpenHaC autoroute."""
     nar = list(getattr(board, "_no_autoroute_net_names", None) or [])
-    if not nar:
+    roles = dict(getattr(board, "_net_route_roles", None) or {})
+    if not nar and not roles:
         return
     nets = sorted(dict.fromkeys(str(x) for x in nar))
-    payload = {"schema": "openhac.no_autoroute_handoff.v1", "nets": nets}
+    role_map = {str(k): str(v) for k, v in roles.items()}
+    payload = {
+        "schema": "openhac.no_autoroute_handoff.v2",
+        "nets": nets,
+        "net_route_roles": role_map,
+        "autoroute_path": getattr(board, "_last_autoroute_path", None),
+    }
     out = base / f"{project_name}.openhac-no-autoroute-constraints.json"
     out.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     logger.info("Wrote %s", out)
@@ -975,6 +998,8 @@ def _write_pcb_routing_handoff_json(
 ) -> None:
     """PCB-007 / SIG-002 / SIG-006: routing + diff + length + mixed-signal intent."""
     nar = list(getattr(board, "_no_autoroute_net_names", None) or [])
+    route_roles = dict(getattr(board, "_net_route_roles", None) or {})
+    ar_path = getattr(board, "_last_autoroute_path", None)
     lmg = list(getattr(board, "_length_match_groups", None) or [])
     nroles = list(getattr(board, "_net_roles", None) or [])
     nmh = list(getattr(board, "_net_merge_hints", None) or [])
@@ -984,6 +1009,8 @@ def _write_pcb_routing_handoff_json(
     netties = list(getattr(board, "_net_tie_intents", None) or [])
     if (
         not nar
+        and not route_roles
+        and not ar_path
         and not diff_pairs
         and not lmg
         and not nroles
@@ -997,6 +1024,8 @@ def _write_pcb_routing_handoff_json(
     payload = {
         "schema": "openhac.pcb_routing_handoff.v1",
         "no_autoroute_nets": nar,
+        "net_route_roles": route_roles,
+        "autoroute_path": ar_path,
         "diff_pair_intent": list(diff_pairs),
         "length_match_groups": lmg,
         "net_roles": nroles,
@@ -1136,12 +1165,16 @@ def write_compile_manifest(
         write_sipi_handoff_json(base, project_name, board)
     except Exception:
         pass
+    from openhac.compiler.constraint_verify import UnhandledConstraintError
+
     try:
-        from openhac.compiler.kicad_rules import generate_kicad_dru
+        from openhac.compiler.kicad_rules import generate_kicad_dru, merge_kicad_dru
         from openhac.compiler.elaborator import elaborate
         cir = elaborate(board=board)
         if cir.constraints:
-            generate_kicad_dru(cir.constraints, out_path=base / f"{project_name}.kicad_dru")
+            merge_kicad_dru(base / f"{project_name}.kicad_dru", generate_kicad_dru(cir.constraints))
+    except UnhandledConstraintError:
+        raise
     except Exception as exc:
         logger.debug("KiCad DRU export skipped: %s", exc)
     if generate_bom:
@@ -1236,8 +1269,6 @@ def write_compile_manifest(
     }
     _hooks = getattr(board, "_erc_hooks", None) or []
     manifest["erc_plugin_hook_count"] = len(_hooks)
-    manifest["mfg001_fab_export_cli"] = "kicad-cli pcb export gerbers"
-    manifest["mfg002_assembly_export_cli"] = "kicad-cli pcb export pos"
     manifest["sim002_spice_cli_flags"] = {
         "spice_line": "--spice-line",
         "spice_preset": "--spice-preset",
@@ -1259,39 +1290,34 @@ def write_compile_manifest(
     if nar:
         manifest["no_autoroute_nets"] = list(nar)
         manifest["no_autoroute_net_count"] = len(nar)
+    route_roles = dict(getattr(board, "_net_route_roles", None) or {})
+    if route_roles:
+        manifest["net_route_roles"] = {str(k): str(v) for k, v in route_roles.items()}
+        counts = {"autoroute_ok": 0, "manual": 0, "critical": 0}
+        for v in route_roles.values():
+            key = str(v).strip().lower()
+            if key in counts:
+                counts[key] += 1
+        manifest["net_route_role_counts"] = counts
+    ar_path = getattr(board, "_last_autoroute_path", None)
+    if ar_path:
+        manifest["autoroute_path"] = str(ar_path)
     rails = getattr(board, "_power_rail_intents", None) or []
     if rails:
         manifest["power_rails"] = list(rails)
         manifest["power_rail_count"] = len(rails)
     _nar_cjson = base / f"{project_name}.openhac-no-autoroute-constraints.json"
     if _nar_cjson.is_file():
-        manifest["pcb007_no_autoroute_constraints_schema"] = "openhac.no_autoroute_handoff.v1"
-        manifest["pcb007_no_autoroute_constraints_suffix"] = ".openhac-no-autoroute-constraints.json"
-        manifest["pcb007_no_autoroute_constraints_note"] = (
-            "openhac-no-autoroute-constraints.json lists nets excluded from OpenHaC FreeRouting; "
-            "bind to KiCad netclasses / external routers manually (PCB-007)."
-        )
+        manifest["pcb007_no_autoroute_constraints_schema"] = "openhac.no_autoroute_handoff.v2"
     _pr_json = base / f"{project_name}.openhac-power-rails.json"
     if _pr_json.is_file():
         manifest["sch004_power_rail_handoff_schema"] = "openhac.power_rail_handoff.v1"
-        manifest["sch004_power_rail_handoff_suffix"] = ".openhac-power-rails.json"
-        manifest["sch004_power_rail_handoff_note"] = (
-            "openhac-power-rails.json lists nets explicitly declared as power rails (SCH-004) for documentation "
-            "and CM checklists; KiCad functional pin types remain manual."
-        )
     _rc_json = base / f"{project_name}.openhac-rail-conversions.json"
     if _rc_json.is_file():
         manifest["pwr002_rail_conversions_handoff_schema"] = "openhac.rail_conversions_handoff.v1"
-        manifest["pwr002_rail_conversions_handoff_suffix"] = ".openhac-rail-conversions.json"
-        manifest["pwr002_rail_conversions_handoff_note"] = (
-            "openhac-rail-conversions.json records declared rail conversions (input/output/efficiency) and rail "
-            "voltages for ERC propagation (PWR-002)."
-        )
     _uvp_json = base / f"{project_name}.openhac-unverified-parts.json"
     if _write_unverified_parts_handoff(str(_uvp_json)):
         manifest["lib003_unverified_parts_schema"] = "openhac.unverified_parts.v1"
-        manifest["lib003_unverified_parts_suffix"] = ".openhac-unverified-parts.json"
-        manifest["lib003_unverified_parts_writer"] = "openhac.compiler.compile_manifest._write_unverified_parts_handoff"
     if dirty is not None:
         manifest["git_worktree_dirty"] = dirty
     net_roles = getattr(board, "_net_roles", None) or []
@@ -1312,11 +1338,6 @@ def write_compile_manifest(
     _lmc_json = base / f"{project_name}.openhac-length-match-constraints.json"
     if _lmc_json.is_file():
         manifest["sig005_length_match_constraints_schema"] = "openhac.length_match_constraints.v1"
-        manifest["sig005_length_match_constraints_suffix"] = ".openhac-length-match-constraints.json"
-        manifest["sig005_length_match_constraints_note"] = (
-            "openhac-length-match-constraints.json lists length-match net groups for external tools; "
-            "KiCad native constraint import / tune-length automation is still manual (SIG-005)."
-        )
     diff_pairs = diff_pairs_early
     if diff_pairs:
         manifest["diff_pair_intent"] = diff_pairs
@@ -1324,11 +1345,6 @@ def write_compile_manifest(
     _dpc_json = base / f"{project_name}.openhac-diff-pair-constraints.json"
     if _dpc_json.is_file():
         manifest["sig002_diff_pair_constraints_schema"] = "openhac.diff_pair_handoff.v1"
-        manifest["sig002_diff_pair_constraints_suffix"] = ".openhac-diff-pair-constraints.json"
-        manifest["sig002_diff_pair_constraints_note"] = (
-            "openhac-diff-pair-constraints.json lists differential-pair intent for external SI tools; "
-            "full netclass automation in KiCad is still manual (SIG-002)."
-        )
     stack = getattr(board, "_stackup_references", None) or []
     if stack:
         manifest["stackup_references"] = list(stack)
@@ -1340,11 +1356,6 @@ def write_compile_manifest(
     _stack_handoff = base / f"{project_name}.openhac-stackup-handoff.json"
     if _stack_handoff.is_file():
         manifest["pcb004_stackup_handoff_schema"] = "openhac.stackup_handoff.v1"
-        manifest["pcb004_stackup_handoff_suffix"] = ".openhac-stackup-handoff.json"
-        manifest["pcb004_stackup_handoff_note"] = (
-            "openhac-stackup-handoff.json records stackup reference paths plus JSON summaries when available; "
-            "pcbnew stackup metadata emission remains manual (PCB-004 / SIG-001)."
-        )
     dfm = getattr(board, "_dfm_references", None) or []
     if dfm:
         manifest["dfm_references"] = list(dfm)
@@ -1368,11 +1379,6 @@ def write_compile_manifest(
     _pcb_aux_json = base / f"{project_name}.openhac-pcb-auxiliary-constraints.json"
     if _pcb_aux_json.is_file():
         manifest["pcb_auxiliary_handoff_schema"] = "openhac.pcb_auxiliary_handoff.v1"
-        manifest["pcb_auxiliary_handoff_suffix"] = ".openhac-pcb-auxiliary-constraints.json"
-        manifest["pcb_auxiliary_handoff_note"] = (
-            "openhac-pcb-auxiliary-constraints.json records copper pour and mounting hole intent for CM / layout; "
-            "pcbnew copper zones and NPTH drill geometry are not emitted by OpenHaC (PCB-009 / PCB-010)."
-        )
     lmods = _logical_modules_manifest(board)
     if lmods:
         manifest["logical_modules"] = lmods
@@ -1410,7 +1416,6 @@ def write_compile_manifest(
         manifest["bom_profile"] = bom_prof
         if bom_prof.lower() in ("prod", "production", "cm"):
             manifest["bom_prod_omitted_columns"] = sorted(BOM_PROFILE_PROD_OMITTED_COLUMNS)
-            manifest["lib004_prod_bom_profile_active"] = True
 
     if _deterministic_manifest_enabled():
         # Golden/CI runs want byte-stable manifests; platform/executable paths differ across machines.
@@ -1460,6 +1465,16 @@ def write_compile_manifest(
     jith = _jit_confidence_histogram_from_circuit()
     if jith:
         manifest["jit_confidence_histogram"] = jith
+    fph = _footprint_confidence_histogram(board)
+    if fph:
+        manifest["footprint_confidence_histogram"] = fph
+    pdc = getattr(board, "_last_pose_delta_count", None)
+    if pdc is not None:
+        manifest["pose_delta_count"] = int(pdc)
+    pdp = getattr(board, "_last_pose_delta_path", None)
+    if pdp:
+        manifest["pose_delta_report"] = str(pdp)
+        manifest["pro021_pose_delta_schema"] = "openhac.pose_delta.v1"
     manifest["compile_options"] = {
         "auto_route": bool(auto_route),
         "skip_layout": bool(skip_layout),
@@ -1497,12 +1512,17 @@ def write_compile_manifest(
         n_inv = invented_pin_part_count()
     except Exception:
         n_inv = 0
+    _used_waivers = list(getattr(board, "_used_waivers", None) or [])
+    _allow_net_cli = bool(getattr(board, "_allow_network_cli", False))
     manifest["fab_audit"] = {
         "schema_ref": "openhac.fab_audit.v1",
         "compile_goal": _goal,
         "network_allowed": _net,
+        "allow_network_cli": _allow_net_cli,
         "circuit_backend": _backend,
         "omitted_footprint_refs": _omitted,
+        "pcb_parity": dict(getattr(board, "_last_pcb_parity", None) or {}),
+        "suppressed_errors": list(getattr(board, "_last_suppressed_errors", None) or []),
         "enrich_failures": _enrich_fail,
         "pad_pin_warnings": _pad_warn,
         "unrouted_net_count": _pm.get("unrouted_net_count"),
@@ -1511,10 +1531,13 @@ def write_compile_manifest(
         "footprint_count": _pm.get("footprint_count"),
         "kicad_pcb_drc_report": _drc_rep,
         "invented_pin_parts": n_inv,
+        "used_waivers": _used_waivers,
         "gates_passed": bool(
             _goal != "fabrication" or (not _omitted and not _enrich_fail and not n_inv)
         ),
     }
+    if _allow_net_cli:
+        pass
     manifest["invented_pin_parts"] = n_inv
     _pms = getattr(board, "_last_phase_ms", None)
     if isinstance(_pms, dict) and _pms and not _truthy_env("OPENHAC_DETERMINISTIC"):
@@ -1523,7 +1546,6 @@ def write_compile_manifest(
         manifest["compile_profile"] = str(board._compile_profile)
     if getattr(board, "variant", None):
         manifest["variant"] = str(board.variant)
-        manifest["var001_dnp"] = "DNP parts remain on the BOM; they are not netted or placed"
     live = getattr(board, "_live_kicad_artwork", None)
     if isinstance(live, dict) and live and (
         live.get("merged") or live.get("keep") or live.get("regenerate")
@@ -1608,11 +1630,6 @@ def write_compile_manifest(
     _msc_json = base / f"{project_name}.openhac-mixed-signal-constraints.json"
     if _msc_json.is_file():
         manifest["sig006_mixed_signal_handoff_schema"] = "openhac.mixed_signal_handoff.v1"
-        manifest["sig006_mixed_signal_handoff_suffix"] = ".openhac-mixed-signal-constraints.json"
-        manifest["sig006_mixed_signal_handoff_note"] = (
-            "openhac-mixed-signal-constraints.json records net roles and merge hints for external tools; "
-            "automated star-point / AGND enforcement in pcbnew is still future (SIG-006)."
-        )
 
     spice_sum = _spice_annotation_summary()
     if spice_sum and (
@@ -1625,16 +1642,9 @@ def write_compile_manifest(
     manifest["pcb_routing_handoff_schema"] = "openhac.pcb_routing_handoff.v1"
     _rh_json = base / f"{project_name}.openhac-pcb-routing-handoff.json"
     if _rh_json.is_file():
-        manifest["pcb_routing_handoff_json_present"] = True
         manifest["pcb_routing_handoff_json_sha256"] = _sha256_file(_rh_json)
     if pcb007_netclass_suggestion_count:
         manifest["pcb007_netclass_suggestion_count"] = pcb007_netclass_suggestion_count
-        manifest["pcb007_netclass_hint_markdown_suffix"] = ".openhac-netclass-hint.md"
-        manifest["pcb007_netclass_hint_writer"] = "openhac.compiler.compile_manifest._write_netclass_hint_md"
-        manifest["pcb007_netclass_hint_note"] = (
-            "openhac-netclass-hint.md suggests KiCad netclass names from routing intent; "
-            "OpenHaC does not emit .kicad_pro (PCB-007)."
-        )
 
     alt_json = base / f"{project_name}.openhac-bom-alternates.json"
     if alt_json.is_file():
@@ -1680,7 +1690,6 @@ def write_compile_manifest(
                 manifest["netlist_line_count"] = sum(1 for _ in nf)
         except OSError:
             pass
-        manifest["netlist_suffix"] = ".net"
 
     _csv = base / f"{project_name}.csv"
     if generate_bom and _csv.is_file():
@@ -1697,155 +1706,11 @@ def write_compile_manifest(
         except OSError:
             pass
 
-    manifest["pwr002_stdlib_helpers_catalog"] = ["buck_input_current_ma"]
 
     manifest["fab_profiles_catalog"] = _fab_profile_bundle_names()
-    manifest["sim001_spice_database_fields"] = ["spice_include", "spice_subckt"]
-    manifest["sps_spice_signoff_spec"] = "docs/internal/SPICE_SIGN_OFF_SPEC.md"
-    manifest["sps_spice_model_registry_module"] = "openhac.compiler.spice_models"
-    manifest["sch003_schematic_erc_cli"] = "kicad-cli sch erc"
-    manifest["sig001_stackup_template_reference"] = "docs/stackup_template.yaml"
-    manifest["lib003_jit_bom_columns"] = ["OpenHaC_JIT_Confidence", "OpenHaC_JIT_Score"]
 
-    manifest["compile_manifest_emitter"] = "openhac.compiler.compile_manifest.write_compile_manifest"
-    manifest["compile_pipeline_module"] = "openhac.compiler.compile_pipeline"
-    manifest["str002_cli_module"] = "openhac.cli"
-    manifest["sch005_erc_rules_module"] = "openhac.stdlib.erc_rules"
-    manifest["sch005_erc_rule_packs_module"] = "openhac.stdlib.erc_rule_packs"
-    manifest["sw006_skip_layout_env_key"] = "OPENHAC_SKIP_LAYOUT"
-    manifest["lib001_bom_offer_column_names"] = [
-        "Ranked_Offers",
-        "Primary_Offer",
-        "Secondary_Offer",
-        "Offer_Count",
-    ]
     manifest["lib004_bom_prod_omitted_column_count"] = len(BOM_PROFILE_PROD_OMITTED_COLUMNS)
-    manifest["pcb_routing_handoff_writer"] = (
-        "openhac.compiler.compile_manifest._write_pcb_routing_handoff_json"
-    )
-    manifest["mfg003_fab_handoff_markdown_suffix"] = ".openhac-fab-handoff.md"
-    manifest["sig002_diff_pair_intent_disclaimer"] = (
-        "diff_pair_intent records target Z0 and net names only; set controlled impedance in KiCad netclasses (SIG-002)."
-    )
-    manifest["sig002_diff_pair_constraints_writer"] = (
-        "openhac.compiler.compile_manifest._write_diff_pair_constraints_json"
-    )
-    manifest["sig005_length_match_constraints_writer"] = (
-        "openhac.compiler.compile_manifest._write_length_match_constraints_json"
-    )
-    manifest["sig006_mixed_signal_handoff_writer"] = (
-        "openhac.compiler.compile_manifest._write_mixed_signal_constraints_json"
-    )
-    manifest["pcb007_no_autoroute_constraints_writer"] = (
-        "openhac.compiler.compile_manifest._write_no_autoroute_constraints_json"
-    )
-    manifest["pcb_auxiliary_handoff_writer"] = (
-        "openhac.compiler.compile_manifest._write_pcb_auxiliary_constraints_json"
-    )
-    manifest["sch004_power_rail_handoff_writer"] = (
-        "openhac.compiler.compile_manifest._write_power_rail_handoff_json"
-    )
-    manifest["pwr002_rail_conversions_handoff_writer"] = (
-        "openhac.compiler.compile_manifest._write_rail_conversion_handoff_json"
-    )
-    manifest["pcb004_stackup_handoff_writer"] = (
-        "openhac.compiler.compile_manifest._write_stackup_handoff_json"
-    )
-    manifest["pcb009_copper_pour_handoff_note"] = (
-        "declare_copper_pour_intent is emitted to manifest and, when pcbnew is available, OpenHaC adds a best-effort "
-        "rectangular copper zone to the generated .kicad_pcb (PCB-009 stretch). Review/finalize zones in KiCad for fab."
-    )
-    manifest["pcb010_mounting_hole_handoff_note"] = (
-        "declare_mounting_hole is emitted to manifest and, when pcbnew + MountingHole.pretty are available, OpenHaC "
-        "adds best-effort mounting hole footprints to the generated .kicad_pcb (PCB-010 stretch). Verify mechanicals in KiCad."
-    )
-    manifest["rel001_reliability_policy_key_catalog"] = [
-        "ambient_operating_temp_c",
-        "cap_voltage_rating_reference_temp_c",
-        "cap_voltage_temp_derating_percent_per_c",
-        "declared_supply_rail_count",
-        "min_test_points",
-        "require_cap_voltage_derating_ratio",
-        "require_inductor_voltage_ratings",
-        "require_passive_power_ratings",
-        "require_passive_voltage_ratings",
-        "require_resistor_voltage_ratings",
-        "require_test_point_on_nets_count",
-        "test_point_min_count_by_net",
-    ]
-    manifest["sim002_spice_config_file_suffixes"] = [".json", ".yaml", ".yml"]
-    manifest["sim002_default_analysis_note"] = (
-        "CLI simulate applies a default transient (.tran) analysis when no --spice-line, --spice-preset, or "
-        "--spice-analysis-json is provided (SIM-002). Analysis files may be JSON or YAML with "
-        "analysis_lines: [str, ...] or preset: <name>."
-    )
-    manifest["sim002_spice_analysis_config_module"] = "openhac.compiler.spice_analysis_config"
-    manifest["str002_compile_pipeline_entry"] = "openhac.compiler.compile_pipeline.run_compile_phases"
-    manifest["str002_openhac_distribution_package"] = "openhac"
-    manifest["sch003_kicad_erc_report_suffixes"] = [".kicad_sch.erc.txt", ".kicad_sch.erc.json"]
-    manifest["mfg005_release_zip_sha256_note"] = (
-        "After the first release zip is written, release_zip_sha256 records SHA256 of that zip; the manifest is "
-        "patched and the zip is rebuilt so the bundle includes the digest (MFG-005). The digest is not the hash of "
-        "the final zip bytes (self-reference)."
-    )
-    manifest["str002_manifest_json_sort_keys"] = True
-    manifest["str002_patch_manifest_release_zip_function"] = (
-        "openhac.compiler.compile_manifest.patch_manifest_release_zip_sha256"
-    )
-    manifest["mfg005_zip_project_outputs_function"] = "openhac.compiler.release_bundle.zip_project_outputs"
-    manifest["sim002_spice_analysis_loader_function"] = "openhac.compiler.spice_analysis_config.load_spice_analysis_raw"
-    manifest["sw003_netlist_gen_module"] = "openhac.compiler.netlist_gen"
-    manifest["spice_presets_module"] = "openhac.compiler.spice_presets"
-    manifest["pcb001_kicad_pcb_suffix"] = ".kicad_pcb"
-    manifest["sch001_kicad_sch_suffix"] = ".kicad_sch"
-    manifest["sch001_kicad_pro_suffix"] = ".kicad_pro"
-    manifest["lib002_bom_csv_suffix"] = ".csv"
-    manifest["str002_rule_check_module"] = "openhac.compiler.rule_check"
-    manifest["str002_layout_gen_module"] = "openhac.compiler.layout_gen"
-    manifest["str002_autoroute_module"] = "openhac.compiler.autoroute_cli"
-    manifest["str002_kicad_sch_erc_module"] = "openhac.compiler.kicad_sch_erc"
-    manifest["str002_schematic_gen_module"] = "openhac.compiler.schematic_gen"
-    manifest["str002_spice_gen_module"] = "openhac.compiler.spice_gen"
-    manifest["str002_project_gen_module"] = "openhac.compiler.project_gen"
-    manifest["str002_compile_state_dataclass"] = "openhac.compiler.compile_pipeline.CompileState"
-    manifest["str002_manifest_json_suffix"] = ".openhac-manifest.json"
-    manifest["str002_manifest_sha256_sidecar_suffix"] = ".openhac-manifest.json.sha256"
-    manifest["sim002_spice_netlist_suffix"] = ".cir"
-    manifest["str002_kicad_erc_report_module"] = "openhac.compiler.kicad_erc_report"
-    manifest["str002_layout_constraints_module"] = "openhac.compiler.layout_constraints"
-    manifest["str002_pcb_placement_module"] = "openhac.compiler.pcb_placement"
-    manifest["mfg001_export_fab_module"] = "openhac.compiler.export_fab"
-    manifest["str002_compile_manifest_module"] = "openhac.compiler.compile_manifest"
-    manifest["str002_version_info_module"] = "openhac.version_info"
-    manifest["sw005_circuit_public_module"] = "openhac.circuit"
-    manifest["sim002_resolve_spice_analysis_function"] = (
-        "openhac.compiler.spice_analysis_config.resolve_spice_analysis_from_mapping"
-    )
-    manifest["sch001_kicad_sym_pinpos_module"] = "openhac.compiler.kicad_sym_pinpos"
     manifest["sch001_pinpos_report_schema"] = "openhac.sch_pinpos_report.v1"
-    manifest["sch001_pinpos_report_suffix"] = ".openhac-sch-pinpos-report.json"
-    manifest["sch001_pinpos_report_writer"] = "openhac.schematic.emit_kicad.generate_schematic"
-    manifest["str002_core_board_module"] = "openhac.core.board"
-    manifest["str002_core_base_module"] = "openhac.core.base"
-    manifest["str002_core_compile_context_module"] = "openhac.core.compile_context"
-    manifest["pwr002_stdlib_power_module"] = "openhac.stdlib.power"
-    manifest["lib003_database_api_fallback_module"] = "openhac.database.api_fallback"
-    manifest["str002_compile_pipeline_default_phases_symbol"] = (
-        "openhac.compiler.compile_pipeline.DEFAULT_COMPILE_PHASES"
-    )
-    manifest["str002_openhac_version_info_function"] = "openhac.version_info.get_version"
-    manifest["str002_openhac_user_agent_function"] = "openhac.version_info.user_agent"
-    manifest["str002_stdlib_erc_rules_module"] = "openhac.stdlib.erc_rules"
-    manifest["str002_release_bundle_module"] = "openhac.compiler.release_bundle"
-    manifest["str002_stdlib_passives_module"] = "openhac.stdlib.passives"
-    manifest["lib003_db_manager_module"] = "openhac.database.db_manager"
-    manifest["lib003_sync_jlc_module"] = "openhac.database.sync_jlc"
-    manifest["str002_netlist_gen_generate_function"] = "openhac.compiler.netlist_gen.generate_logic_and_bom"
-    manifest["str002_rule_check_run_erc_function"] = "openhac.compiler.rule_check.run_erc"
-    manifest["str002_rule_check_run_drc_function"] = "openhac.compiler.rule_check.run_drc"
-    manifest["sim002_spice_presets_preset_analysis_lines_function"] = (
-        "openhac.compiler.spice_presets.preset_analysis_lines"
-    )
 
     out_path = base / f"{project_name}.openhac-manifest.json"
     text = json.dumps(manifest, indent=2, sort_keys=True)

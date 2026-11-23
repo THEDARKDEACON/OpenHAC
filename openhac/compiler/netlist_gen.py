@@ -37,6 +37,8 @@ _BOM_ALL_FIELDNAMES: tuple[str, ...] = (
     "Component_Type",
     "Voltage_Rating",
     "Tolerance",
+    "Lifecycle",
+    "RoHS",
 )
 
 # LIB-004: production-style BOM omits internal / alternate-expansion columns for CM handoff.
@@ -67,19 +69,55 @@ def bom_fieldnames_for_profile(bom_profile: str | None) -> list[str]:
     return list(_BOM_ALL_FIELDNAMES)
 
 
-def generate_netlist(netlist_path: str) -> None:
-    """Module-level wrapper so tests can monkeypatch ``netlist_gen.generate_netlist``
-    without having to reach into the circuit object (BUG-002 fix).
+def generate_netlist(netlist_path: str, cir=None) -> None:
+    """Write the KiCad netlist from *cir* (elaborating the active circuit when omitted).
+
+    Module-level wrapper so tests can monkeypatch ``netlist_gen.generate_netlist``.
     """
-    get_default_circuit().generate_netlist(netlist_path)
+    from openhac.circuit import _legacy_skidl_enabled
+    from openhac.compiler.netlist_xml import generate_netlist as _write
+
+    if cir is None and _legacy_skidl_enabled():
+        get_default_circuit().generate_netlist(netlist_path)  # SKiDL's own netlister
+        return
+    _write(cir if cir is not None else _elaborate_default(), netlist_path)
+
+
+def _accepts_cir(fn) -> bool:
+    """Monkeypatched stand-ins may take only the path."""
+    import inspect
+
+    try:
+        return len(inspect.signature(fn).parameters) >= 2
+    except (TypeError, ValueError):
+        return True
+
+
+def _elaborate_default():
+    from openhac.compiler.elaborator import elaborate
+
+    return elaborate(get_default_circuit())
 
 
 def generate_logic_and_bom(
-    netlist_path: str, *, bom_path: str | None = None, bom_profile: str | None = None
+    netlist_path: str,
+    *,
+    bom_path: str | None = None,
+    bom_profile: str | None = None,
+    cir=None,
 ):
-    """Write native netlist to *netlist_path*; optional BOM CSV to *bom_path*."""
+    """Write the netlist and optional BOM CSV, both from one elaborated :class:`CircuitIR`.
+
+    Pass the pipeline's *cir* so ERC, netlist, BOM and the PCB parity gate all read the
+    same frozen graph; when omitted the active circuit is elaborated here.
+    """
+    if cir is None:
+        cir = _elaborate_default()
     logger.info("Compiling Netlist → %s", netlist_path)
-    generate_netlist(netlist_path)
+    if _accepts_cir(generate_netlist):
+        generate_netlist(netlist_path, cir)
+    else:
+        generate_netlist(netlist_path)
     logger.info("Generated %s", netlist_path)
 
     if bom_path is None:
@@ -96,12 +134,13 @@ def generate_logic_and_bom(
     with open(bom_path, "w", newline="", encoding="utf-8") as csvfile:
         writer = csv.DictWriter(csvfile, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
-        parts = sorted(get_default_circuit().parts, key=lambda p: natural_key(getattr(p, "refdes", "") or getattr(p, "ref", "")))
-        for part in parts:
-            # Determine component type and placement notes
-            ref = str(getattr(part, "refdes", None) or getattr(part, "ref", "") or "")
-            fp = getattr(part, "footprint", "")
-            val = getattr(part, "value", "")
+        # physical_components() drops schematic-only symbols (PWR_FLAG): nothing to buy or place.
+        nodes = sorted(cir.physical_components().values(), key=lambda c: natural_key(c.refdes))
+        for node in nodes:
+            ref = node.refdes
+            fp = node.footprint
+            val = node.value
+            fields = dict(node.attributes or {})
             
             # Component type detection
             comp_type = "Unknown"
@@ -132,14 +171,7 @@ def generate_logic_and_bom(
             
             # DNP: explicit field wins (VAR-001); test points / value substring remain.
             dnp = "No"
-            if hasattr(part, "fields") and str((part.fields or {}).get("DNP") or "").strip().lower() in (
-                "yes",
-                "true",
-                "1",
-                "dnp",
-            ):
-                dnp = "Yes"
-            elif bool(getattr(part, "_openhac_dnp", False)):
+            if node.dnp:  # explicit DNP field or mark_part_dnp (VAR-001)
                 dnp = "Yes"
             elif comp_type in ("TestPoint",) or "DNP" in str(val).upper():
                 dnp = "Yes"
@@ -157,35 +189,57 @@ def generate_logic_and_bom(
             
             # Assembly orientation
             orientation = "0°"  # Default, would be overridden by placement data
-            if hasattr(part, 'fields') and part.fields.get('OpenHaC_Rotation_Deg'):
-                orientation = f"{part.fields.get('OpenHaC_Rotation_Deg')}°"
-            
+            if fields.get("OpenHaC_Rotation_Deg"):
+                orientation = f"{fields.get('OpenHaC_Rotation_Deg')}°"
+
+            # FAB-066: Lifecycle / RoHS when present on part fields (catalog or stamped).
+            lifecycle = str(
+                fields.get("Lifecycle")
+                or fields.get("lifecycle_status")
+                or fields.get("Lifecycle_Status")
+                or ""
+            ).strip()
+            rohs = str(fields.get("RoHS") or fields.get("rohs") or "").strip()
+            if not rohs:
+                compliance = str(
+                    fields.get("compliance_flags") or fields.get("Compliance_Flags") or ""
+                ).strip()
+                if compliance:
+                    # Prefer an explicit RoHS token from comma-separated compliance flags.
+                    tokens = [t.strip() for t in compliance.replace(";", ",").split(",") if t.strip()]
+                    for t in tokens:
+                        if t.lower() == "rohs" or t.lower().startswith("rohs"):
+                            rohs = t
+                            break
+
             full = {
                 "Reference": ref,
                 "Value": val,
-                "Manufacturer": part.fields.get("Manufacturer", ""),
-                "MPN": part.fields.get("MPN", ""),
-                "Supplier_SKU": part.fields.get("Supplier_SKU", ""),
-                "Alternate_SKUs": part.fields.get("Alternate_SKUs", ""),
-                "Alternate_Notes": part.fields.get("Alternate_Notes", ""),
-                "Alternate_Group_ID": part.fields.get("Alternate_Group_ID", ""),
-                "Alternate_Count": part.fields.get("Alternate_Count", ""),
-                "Ranked_Offers": part.fields.get("Ranked_Offers", ""),
-                "Primary_Offer": part.fields.get("Primary_Offer", ""),
-                "Secondary_Offer": part.fields.get("Secondary_Offer", ""),
-                "Offer_Count": part.fields.get("Offer_Count", ""),
-                "OpenHaC_JIT_Confidence": part.fields.get("OpenHaC_JIT_Confidence", ""),
-                "OpenHaC_JIT_Score": part.fields.get("OpenHaC_JIT_Score", ""),
-                "Mouser_SKU": part.fields.get("Mouser_SKU", ""),
-                "DigiKey_SKU": part.fields.get("DigiKey_SKU", ""),
-                "JLC_Class": part.fields.get("JLC_Class", ""),
-                "OpenHaC_Watermark": part.fields.get("OpenHaC_WATERMARK", ""),
+                "Manufacturer": fields.get("Manufacturer", ""),
+                "MPN": fields.get("MPN", ""),
+                "Supplier_SKU": fields.get("Supplier_SKU", ""),
+                "Alternate_SKUs": fields.get("Alternate_SKUs", ""),
+                "Alternate_Notes": fields.get("Alternate_Notes", ""),
+                "Alternate_Group_ID": fields.get("Alternate_Group_ID", ""),
+                "Alternate_Count": fields.get("Alternate_Count", ""),
+                "Ranked_Offers": fields.get("Ranked_Offers", ""),
+                "Primary_Offer": fields.get("Primary_Offer", ""),
+                "Secondary_Offer": fields.get("Secondary_Offer", ""),
+                "Offer_Count": fields.get("Offer_Count", ""),
+                "OpenHaC_JIT_Confidence": fields.get("OpenHaC_JIT_Confidence", ""),
+                "OpenHaC_JIT_Score": fields.get("OpenHaC_JIT_Score", ""),
+                "Mouser_SKU": fields.get("Mouser_SKU", ""),
+                "DigiKey_SKU": fields.get("DigiKey_SKU", ""),
+                "JLC_Class": fields.get("JLC_Class", ""),
+                "OpenHaC_Watermark": fields.get("OpenHaC_WATERMARK", ""),
                 "Footprint": fp,
                 "Placement_Notes": placement_notes,
                 "Assembly_Orientation": orientation,
                 "DNP": dnp,
                 "Component_Type": comp_type,
-                "Voltage_Rating": part.fields.get("Voltage_Rating", ""),
-                "Tolerance": part.fields.get("Tolerance", ""),
+                "Voltage_Rating": fields.get("Voltage_Rating", ""),
+                "Tolerance": fields.get("Tolerance", ""),
+                "Lifecycle": lifecycle,
+                "RoHS": rohs,
             }
             writer.writerow({k: full[k] for k in fieldnames})

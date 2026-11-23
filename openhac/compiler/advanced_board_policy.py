@@ -6,7 +6,6 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
 
 logger = logging.getLogger("openhac.advanced_board_policy")
 
@@ -228,4 +227,79 @@ def suggest_rf_module_keepout(board, *, margin_mm: float = 5.0) -> list[dict]:
             "purpose": "rf_module_courtyard",
             "note": "ABC-049 suggested RF keepout — adjust to module placement",
         }
+    ]
+
+
+def _part_catalog_row(comp) -> dict:
+    data = getattr(comp, "_comp_data", None) or getattr(comp, "comp_data", None)
+    if isinstance(data, dict) and data:
+        return data
+    part = getattr(comp, "part", None)
+    fields = getattr(part, "fields", None) if part is not None else None
+    if isinstance(fields, dict):
+        return {
+            "generic_name": fields.get("OpenHaC_Generic") or getattr(comp, "generic_name", None),
+            "kicad_footprint": getattr(part, "footprint", None) or fields.get("Footprint"),
+            "category": fields.get("Category") or fields.get("category"),
+            "catalog_tier": fields.get("OpenHaC_CatalogTier") or fields.get("catalog_tier"),
+            "pinout_json": fields.get("pinout_json"),
+            "model_3d_source": fields.get("model_3d_source"),
+            "model_3d_local": fields.get("model_3d_local"),
+        }
+    return {}
+
+
+def footprint_confidence_for_row(row: dict | None) -> str:
+    """PRO-041: reuse CAT-001 ``compile_ready`` / ``warehouse`` as footprint confidence."""
+    from openhac.database.catalog_coverage import catalog_grade
+
+    return catalog_grade(row if isinstance(row, dict) else None)
+
+
+def check_footprint_confidence_fab_gate(board) -> list[str]:
+    """PRO-041: refuse warehouse/ungraded footprints when policy is on.
+
+    Enable via ``quality_gates['require_compile_ready_footprints']=True`` or
+    ``OPENHAC_REQUIRE_COMPILE_READY_FOOTPRINTS=1``.
+    """
+    import os
+
+    gates = dict(getattr(board, "quality_gates", None) or {})
+    env_on = (os.environ.get("OPENHAC_REQUIRE_COMPILE_READY_FOOTPRINTS") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if not (gates.get("require_compile_ready_footprints") or gates.get("refuse_warehouse_footprints") or env_on):
+        return []
+
+    from openhac.database.catalog_coverage import GRADE_COMPILE_READY, GRADE_WAREHOUSE
+
+    offenders: list[str] = []
+    try:
+        mods = board._get_all_modules()
+    except Exception:
+        mods = list(getattr(board, "modules", []) or [])
+    for mod in mods:
+        for comp in getattr(mod, "components", []) or []:
+            if hasattr(comp, "components"):
+                continue  # nested module
+            row = _part_catalog_row(comp)
+            grade = footprint_confidence_for_row(row)
+            ref = "?"
+            try:
+                part = getattr(comp, "part", None)
+                ref = str(getattr(part, "ref", None) or getattr(comp, "name", "?") or "?")
+            except Exception:
+                ref = str(getattr(comp, "name", "?") or "?")
+            gn = str(row.get("generic_name") or getattr(comp, "generic_name", "") or "")
+            if grade != GRADE_COMPILE_READY:
+                offenders.append(f"{ref}:{gn or 'unknown'}:{grade or GRADE_WAREHOUSE}")
+    if not offenders:
+        return []
+    return [
+        "PRO-041: require_compile_ready_footprints — refuse warehouse/ungraded footprints: "
+        + ", ".join(offenders[:12])
+        + ("…" if len(offenders) > 12 else "")
     ]

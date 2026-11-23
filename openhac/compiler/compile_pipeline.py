@@ -8,7 +8,9 @@ leave prior artifacts on disk.
 from __future__ import annotations
 
 import logging
+import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,8 +18,26 @@ from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from openhac.core.board import Board
+    from openhac.ir.circuit_ir import CircuitIR
 
 logger = logging.getLogger("openhac.compile_pipeline")
+
+
+def _note_suppressed(state, msg: str, *args) -> None:
+    """Record a failure a phase chose to tolerate: WARNING log + ``state.suppressed_errors``.
+
+    These handlers used to ``pass`` or log at DEBUG, so a skipped step (an artifact not
+    written, a gate not evaluated) was invisible; the list is surfaced in the post-report
+    and the manifest.
+    """
+    try:
+        text = msg % args if args else msg
+    except (TypeError, ValueError):
+        text = " ".join([msg, *map(str, args)])
+    logger.warning("Tolerated error: %s", text)
+    errors = getattr(state, "suppressed_errors", None)
+    if isinstance(errors, list):
+        errors.append(text)
 
 
 def _stamp_board(board: object, name: str, value: object) -> None:
@@ -51,6 +71,8 @@ class CompileState:
     lock_file: str | os.PathLike[str] | None = None
     placement_intent: bool = False
     require_testpoints: bool = False
+    #: Handoff only: let a PCB missing netlist parts exit 0 (still logged + in the manifest).
+    allow_incomplete_pcb: bool = False
     skip_layout: bool = field(init=False)
     net_path: str = field(init=False)
     bom_path: str | None = field(init=False)
@@ -61,9 +83,17 @@ class CompileState:
     pcb_metrics: dict = field(default_factory=dict, init=False)
     enrich_metrics: dict = field(default_factory=lambda: {"poisoned_parts": []}, init=False)
     omitted_footprint_refs: list[str] = field(default_factory=list, init=False)
+    #: Frozen design graph (``phase_elaborate``); the single source for ERC/netlist/BOM/parity.
+    cir: CircuitIR | None = field(default=None, init=False)
+    #: Netlist -> PCB completeness: {"expected": int, "placed": int, "missing": [refs]}.
+    pcb_parity: dict = field(default_factory=dict, init=False)
     enrich_failures: list[dict] = field(default_factory=list, init=False)
+    #: Failures a phase tolerated (see ``_note_suppressed``); reported, never silent.
+    suppressed_errors: list[str] = field(default_factory=list, init=False)
     pad_pin_warnings: list[str] = field(default_factory=list, init=False)
     network_allowed_at_compile: bool | None = field(default=None, init=False)
+    used_waivers: list[dict] = field(default_factory=list, init=False)
+    fab_audit: dict = field(default_factory=dict, init=False)
     kicad_pcb_drc_report: str | None = field(default=None, init=False)
     schematic_signoff: bool = field(default=False, init=False)
     compile_profile: str = field(default="", init=False)
@@ -90,13 +120,13 @@ class CompileState:
         if self.require_testpoints:
             try:
                 self.board._require_testpoints = True
-            except Exception:
-                pass
+            except Exception as _exc:
+                _note_suppressed(self, "__post_init__: %s", _exc)
         if self.require_lock:
             try:
                 self.board._require_lock = True
-            except Exception:
-                pass
+            except Exception as _exc:
+                _note_suppressed(self, "__post_init__: %s", _exc)
         try:
             self.bbox_padding_mm = float(self.bbox_padding_mm or 0.0)  # STYLE-001: direct field access
         except Exception:
@@ -160,15 +190,12 @@ def phase_enrich_parts(state: CompileState) -> None:
                 except Exception:
                     row = None
                 row_d = dict(row) if row else None
-                from openhac.database.enrich import _get_override_asset
-                has_override = _get_override_asset(gn) or _get_override_asset(cd.get("supplier_sku") or "")
                 is_poisoned = gn in state.enrich_metrics.get("poisoned_parts", [])
-                
-                if not has_override and not is_poisoned and not needs_pinout_database_enrich(cd.get("pinout_json"), catalog_row=row_d):
+                if not is_poisoned and not needs_pinout_database_enrich(cd.get("pinout_json"), catalog_row=row_d):
                     skipped += 1
                     continue
-            except Exception:
-                pass
+            except Exception as _exc:
+                _note_suppressed(state, "phase_enrich_parts: %s", _exc)
             try:
                 res = enrich_component_in_db(db=comp.db, generic_name=gn)  # type: ignore[attr-defined]
                 if res.attempted:
@@ -262,10 +289,10 @@ def phase_audit_database(state: CompileState) -> None:
 
 
 def phase_propagate_currents(state: CompileState) -> None:
-    """Heuristic current propagation for physics-based trace width generation (IPC-2152).
+    """Heuristic current propagation for physics-based trace width generation (IPC-2221).
     
     Discovers current ratings from component generic names, values, or metadata 
-    and applies them to the connected nets.
+    and applies them to the connected nets. Then enforces PWR-022 under fabrication.
     """
     import re
     try:
@@ -304,10 +331,32 @@ def phase_propagate_currents(state: CompileState) -> None:
                             pin.net.set_current(rating)
                             net_currents[pin.net.name] = rating
 
+    # PWR-024: heuristic stamps get provenance; fabrication gate ignores them.
+    prov = dict(getattr(state.board, "_net_current_provenance", None) or {})
     if net_currents:
         logger.info("Current Propagation: identified %s net(s) with physics-based current ratings.", len(net_currents))
         for name, amps in net_currents.items():
             logger.debug("  - Net %s: %.3f A", name, amps)
+            if prov.get(name) != "declared":
+                prov[name] = "heuristic"
+        state.board._net_current_provenance = prov  # type: ignore[attr-defined]
+
+    try:
+        from openhac.compiler.electrical_context import build_electrical_context
+
+        state.board._electrical_context = build_electrical_context(state.board)
+        # Merge heuristic provenance that ElectricalContext may not know about.
+        ctx = state.board._electrical_context
+        for name, p in prov.items():
+            if name in ctx.net_currents and ctx.net_current_provenance.get(name) != "declared":
+                ctx.net_current_provenance[name] = p  # type: ignore[assignment]
+    except Exception as e:
+        _note_suppressed(state, 'ElectricalContext build skipped: %s', e)
+
+    from openhac.compiler.pcb_physics import assert_power_net_currents
+
+    fab = str(getattr(state, "compile_goal", "") or getattr(state.board, "compile_goal", "") or "") == "fabrication"
+    assert_power_net_currents(state.board, fabrication=fab)
 
 
 def phase_post_layout_checks(state: CompileState) -> None:
@@ -355,10 +404,66 @@ def phase_post_layout_checks(state: CompileState) -> None:
     return
 
 
+def _reconcile_circuit_refdes(groomed_part_ids: set, groom_counters: dict[str, int]) -> None:
+    """Keep designators unique after grooming renumbers the module tree.
+
+    Grooming numbers tree parts from 1 per prefix, but parts outside the tree (PWR_FLAGs,
+    ad-hoc circuit parts) keep the designator the circuit counter gave them at
+    construction, and parts created later (``ensure_power_flags``) draw from that same
+    counter. Without this step a groomed ``U1`` and an injected PWR_FLAG ``U1`` coexist,
+    and the refdes-keyed IR silently drops one of them from the netlist.
+    """
+    from openhac.circuit import get_default_circuit
+
+    circuit = get_default_circuit()
+    parts = list(getattr(circuit, "parts", []) or [])
+
+    def _pid(p):
+        return getattr(p, "_part_id", id(p))
+
+    taken = {str(getattr(p, "refdes", "") or "") for p in parts if _pid(p) in groomed_part_ids}
+    counters = dict(groom_counters)
+    for p in parts:
+        if _pid(p) in groomed_part_ids:
+            continue
+        ref = str(getattr(p, "refdes", "") or "")
+        m = re.match(r"^(.*?)(\d+)$", ref)
+        prefix, num = (m.group(1), int(m.group(2))) if m else ((ref or "U"), 0)
+        if ref and ref not in taken:
+            taken.add(ref)
+            counters[prefix] = max(counters.get(prefix, 0), num)
+            continue
+        n = counters.get(prefix, 0) + 1
+        while f"{prefix}{n}" in taken:
+            n += 1
+        new_ref = f"{prefix}{n}"
+        logger.info("Refdes %s collides after grooming; renumbered to %s.", ref or "(none)", new_ref)
+        p.refdes = new_ref
+        if hasattr(p, "ref"):
+            p.ref = new_ref
+        counters[prefix] = n
+        taken.add(new_ref)
+
+    circuit_counters = getattr(circuit, "_refdes_counters", None)
+    if isinstance(circuit_counters, dict):
+        for prefix, n in counters.items():
+            circuit_counters[prefix] = max(circuit_counters.get(prefix, 0), n)
+
+
+from openhac.util.net_names import is_rail_name as _is_rail_name  # noqa: E402
+
+
 def phase_groom_metadata(state: CompileState) -> None:
     """Enterprise Phase A: Deterministic RefDes Assignment and Net Categorization.
     
     Locks all component designators and identifies semantic net types before synthesis.
+    """
+    groom_board_metadata(state.board)
+
+
+def groom_board_metadata(board) -> None:
+    """Designators in module-tree order and net types, for any flow that names parts
+    (``compile`` and ``simulate`` alike: a SPICE deck must call U1 what the board calls U1).
     """
     logger.info("Enterprise Phase A: Grooming Project Metadata (RefDes & Net Typing)...")
     
@@ -407,8 +512,9 @@ def phase_groom_metadata(state: CompileState) -> None:
         for sm in submods:
             _groom_node(sm, current_path=current_path)
 
-    _groom_node(state.board)
-    
+    _groom_node(board)
+    _reconcile_circuit_refdes(seen_parts, ref_counters)
+
     # 2. Semantic Net Categorization
     from openhac.circuit import get_default_circuit
     circuit = get_default_circuit()
@@ -419,7 +525,7 @@ def phase_groom_metadata(state: CompileState) -> None:
         net_type = "signal"
         if any(p in n_upper for p in ("GND", "VSS", "EARTH", "RETURN", "COMMON")):
             net_type = "gnd"
-        elif any(p in n_upper for p in ("VCC", "VDD", "3V3", "5V", "12V", "VIN", "PWR", "BAT")):
+        elif _is_rail_name(n_upper):
             net_type = "power"
         elif "[" in n_upper and "]" in n_upper:
             net_type = "bus"
@@ -458,6 +564,105 @@ def phase_warn_multilayer_stackup(state: CompileState) -> None:
         )
 
 
+def _record_used_waiver(state: CompileState, rule_id: str, *, source: str, reason: str = "") -> None:
+    """Append a used-waiver record to state / board for fab_audit + manifest (FAB-062)."""
+    rec = {
+        "rule_id": str(rule_id),
+        "source": str(source),
+        "reason": str(reason or ""),
+    }
+    state.used_waivers.append(rec)
+    try:
+        audit = dict(getattr(state, "fab_audit", None) or {})
+        used = list(audit.get("used_waivers") or [])
+        used.append(rec)
+        audit["used_waivers"] = used
+        state.fab_audit = audit
+    except Exception as _exc:
+        _note_suppressed(state, "_record_used_waiver: %s", _exc)
+    try:
+        board_used = list(getattr(state.board, "_used_waivers", None) or [])
+        board_used.append(rec)
+        _stamp_board(state.board, "_used_waivers", board_used)
+    except Exception as _exc:
+        _note_suppressed(state, "_record_used_waiver: %s", _exc)
+
+
+def phase_verify_constraints(state: CompileState) -> None:
+    """L4-VER-006: re-measure declared placement constraints on the delivered board."""
+    if state.skip_layout or not Path(state.pcb_path).is_file():
+        return
+    from openhac.compiler.constraint_verify import verify_constraints, write_constraints, write_report
+
+    base = Path(state.pcb_path)
+    cpath = base.with_name(f"{state.project_name}.openhac-constraints.json")
+    if not write_constraints(state.board, cpath):
+        return
+    results = verify_constraints(base, cpath)
+    write_report(results, base.with_name(f"{state.project_name}.openhac-constraint-check.json"))
+    bad = [r for r in results if r.state != "pass"]
+    for r in bad:
+        logger.warning("Constraint %s (%s) %s: required %s, measured %s%s", r.kind, r.label, r.state,
+                       r.required, r.measured, f" ({r.reason})" if r.reason else "")
+    logger.info("Constraint re-measure: %d/%d pass", len(results) - len(bad), len(results))
+    if bad and state.compile_goal == "fabrication":
+        from openhac.compiler.rule_check import DRCViolationError
+
+        raise DRCViolationError(
+            "Declared constraints not met on the delivered board:\n"
+            + "\n".join(f"  • {r.kind} {r.label}: required {r.required}, measured {r.measured or r.reason}"
+                         for r in bad)
+        )
+
+
+def phase_pcb_parity(state: CompileState) -> None:
+    """Netlist -> PCB completeness: every physical, non-DNP netlist part must be on the board.
+
+    KiCad DRC cannot see a part that was never placed (no pads, so nothing unconnected),
+    so a handoff compile used to report success with most of the board missing.
+    Fabrication fails here; handoff records the gap and fails at the end of the compile
+    (after artifacts are written) unless ``allow_incomplete_pcb`` is set.
+    """
+    if state.skip_layout or not Path(state.pcb_path).is_file():
+        return
+    from openhac.compiler.board_parity import describe_missing, pcb_parity
+    from openhac.compiler.elaborator import elaborate
+    from openhac.core.exceptions import IncompleteBoardError
+
+    cir = state.cir if state.cir is not None else elaborate(board=state.board)
+    state.pcb_parity = pcb_parity(cir, state.pcb_path)
+    if not state.pcb_parity["missing"]:
+        logger.info(
+            "PCB parity: %s/%s netlist parts placed.",
+            state.pcb_parity["placed"],
+            state.pcb_parity["expected"],
+        )
+        return
+    summary = describe_missing(state.pcb_parity)
+    if state.compile_goal == "fabrication":
+        raise IncompleteBoardError(summary)
+    logger.error("%s", summary)
+
+
+def phase_completeness_gate(state: CompileState) -> None:
+    """Final handoff gate: fail after artifacts are written if the PCB is incomplete."""
+    missing = list((state.pcb_parity or {}).get("missing") or [])
+    if not missing:
+        return
+    from openhac.compiler.board_parity import describe_missing
+    from openhac.core.exceptions import IncompleteBoardError
+
+    summary = describe_missing(state.pcb_parity)
+    if state.allow_incomplete_pcb:
+        logger.error("INCOMPLETE PCB (allowed by --allow-incomplete-pcb):\n%s", summary)
+        return
+    raise IncompleteBoardError(
+        summary
+        + "\nArtifacts were written for review. Install the missing footprints, or pass "
+        "--allow-incomplete-pcb to accept a partial board."
+    )
+
+
 def phase_kicad_pcb_drc(state: CompileState) -> None:
     """Fabrication-mode PCB DRC gate via `kicad-cli pcb drc`."""
     if state.compile_goal != "fabrication":
@@ -465,10 +670,46 @@ def phase_kicad_pcb_drc(state: CompileState) -> None:
     if state.skip_layout:
         return
     if not state.auto_route:
-        # --no-route leaves ratsnest unconnected; KiCad DRC then fails on "unconnected items".
-        # Connectivity DRC is meaningful after autoroute (FAB-021/022).
-        logger.info("Skipping KiCad PCB DRC while auto_route is disabled (--no-route).")
-        return
+        # FAB-061: --no-route under fabrication requires an explicit waiver; do not silent-skip.
+        from openhac.core.base import OpenHaCError
+
+        qg = dict(state.quality_gates or {})
+        waived = bool(qg.get("waive_no_route_drc"))
+        reason = ""
+        source = ""
+        if waived:
+            source = "quality_gates.waive_no_route_drc"
+            reason = str(qg.get("waive_no_route_drc") if not isinstance(qg.get("waive_no_route_drc"), bool) else "")
+        board = state.board
+        if not waived and hasattr(board, "has_waiver") and board.has_waiver("FAB-061"):
+            waived = True
+            source = "Board.waive(FAB-061)"
+            for w in getattr(board, "_waivers", None) or []:
+                if str((w or {}).get("rule_id") or "") == "FAB-061":
+                    reason = str((w or {}).get("reason") or "")
+                    break
+        if not waived:
+            for w in getattr(board, "_waivers", None) or []:
+                rid = str((w or {}).get("rule_id") or "").strip()
+                if rid in ("FAB-061", "no_route_drc"):
+                    waived = True
+                    source = f"Board.waive({rid})"
+                    reason = str((w or {}).get("reason") or "")
+                    break
+        if waived:
+            logger.info(
+                "FAB-061: skipping KiCad PCB DRC while auto_route is disabled (--no-route); "
+                "waiver %s%s",
+                source,
+                f" ({reason})" if reason else "",
+            )
+            _record_used_waiver(state, "FAB-061", source=source or "waiver", reason=reason)
+            return
+        raise OpenHaCError(
+            "FAB-061: refusing --no-route under fabrication without a DRC waiver. "
+            "Call Board.waive('FAB-061', reason=...) or set "
+            "Board.quality_gates['waive_no_route_drc']=True, or enable autoroute."
+        )
     if not Path(state.pcb_path).is_file():
         return
     from openhac.compiler.kicad_pcb_drc import run_kicad_pcb_drc
@@ -484,8 +725,8 @@ def phase_kicad_pcb_drc(state: CompileState) -> None:
         state.kicad_pcb_drc_report = str(report)
         try:
             _stamp_board(state.board, "_last_kicad_pcb_drc_report", str(report))
-        except Exception:
-            pass
+        except Exception as _exc:
+            _note_suppressed(state, "phase_kicad_pcb_drc: %s", _exc)
 
 
 def phase_catalog_lock(state: CompileState) -> None:
@@ -503,13 +744,14 @@ def phase_catalog_lock(state: CompileState) -> None:
         project_name=state.project_name,
         explicit=getattr(state, "lock_file", None),
     )
-    lock_exists = bool(lock) and Path(lock).is_file()
-    if require and not lock_exists:
+    if lock is not None and not Path(lock).is_file():
+        lock = None
+    if require and lock is None:
         raise CatalogLockError(
-            "LOCK-001: --require-lock / OPENHAC_REQUIRE_LOCK set but no openhac.lock "
+            "LOCK-001: --require-lock set but no openhac.lock "
             f"(or {{project}}.openhac-lock.json) found for {state.project_name}"
         )
-    if not lock_exists:
+    if lock is None:
         profile = str(getattr(state, "compile_profile", "") or "")
         preview = profile in ("preview", "preview_pcb", "preview-pcb", "logic")
         if preview or bool(getattr(state, "lean_manifest", False)):
@@ -520,16 +762,16 @@ def phase_catalog_lock(state: CompileState) -> None:
         )
         try:
             state.board._lock_missing_warning = True
-        except Exception:
-            pass
+        except Exception as _exc:
+            _note_suppressed(state, "phase_catalog_lock: %s", _exc)
         return
     fail_closed = bool(require or fab)
     msgs = enforce_lock(state.board, lock, fail_closed=fail_closed)
     try:
         state.board._lock_mismatch = list(msgs)
         state.board._lock_path = str(lock)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "phase_catalog_lock: %s", _exc)
 
 
 def phase_placement_intent(state: CompileState) -> None:
@@ -548,6 +790,23 @@ def phase_placement_intent(state: CompileState) -> None:
     check_overlay_placement(overlay, state.board, fail=True)
 
 
+def phase_pose_delta(state: CompileState) -> None:
+    """PRO-021: write overlay vs fresh-place pose delta after layout when keep-artwork."""
+    keep = bool(getattr(state, "keep_kicad_artwork", False))
+    if not keep and not getattr(state.board, "_kicad_artwork_overlay", None):
+        return
+    from openhac.compiler.placement_intent import flush_pose_delta_report
+
+    try:
+        flush_pose_delta_report(
+            Path(state.output_dir) if state.output_dir is not None else None,
+            state.project_name,
+            board=state.board,
+        )
+    except Exception as e:
+        _note_suppressed(state, 'PRO-021 pose-delta flush skipped: %s', e)
+
+
 def phase_eco(state: CompileState) -> None:
     """ECO-001: graph diff vs previous snapshot in the output dir."""
     profile = str(getattr(state, "compile_profile", "") or "")
@@ -559,25 +818,109 @@ def phase_eco(state: CompileState) -> None:
 
     try:
         path = write_eco_report(
-            state.output_dir,
+            Path(state.output_dir) if state.output_dir is not None else None,
             state.project_name,
             board=state.board,
             overlay=overlay,
         )
         try:
             state.board._last_eco_path = str(path)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _note_suppressed(state, "phase_eco: %s", _exc)
     except Exception as e:
         logger.warning("ECO-001: failed to write eco report: %s", e)
+
+
+def phase_source_parts(state: CompileState) -> None:
+    """Fill missing assembler part numbers (LCSC) from evidence; report every decision."""
+    if not state.bom_path:
+        return
+    if (os.environ.get("OPENHAC_SOURCING") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    from openhac.compiler.sourcing import source_board
+
+    try:
+        source_board(state.board, state.output_dir, state.project_name)
+    except Exception as e:  # noqa: BLE001 - sourcing never blocks a build; the BOM shows the gap
+        logger.warning("Part sourcing skipped: %s", e)
+
+
+def phase_elaborate(state: CompileState) -> None:
+    """Freeze the design graph once (CircuitIR). ERC, netlist, BOM and the PCB parity gate
+    all read this snapshot, so they cannot disagree about which parts and nets exist."""
+    from openhac.compiler.elaborator import elaborate
+
+    state.cir = elaborate(board=state.board)
 
 
 def phase_erc_drc(state: CompileState) -> None:
     logger.info("Executing Pre-Compilation Rule Verification...")
     from openhac.compiler.rule_check import run_drc, run_erc
 
-    run_erc(state.board)
+    run_erc(state.board, cir=state.cir)
     run_drc(state.board)
+
+    fab = state.compile_goal == "fabrication"
+    # THM / EMI / HV / impedance / design report (audit remediation).
+    try:
+        from openhac.compiler.electrical_context import build_electrical_context
+        from openhac.compiler.thermal import check_thermal
+        from openhac.compiler.emi_rules import run_emi_checks
+        from openhac.compiler.impedance import emit_impedance_netclasses
+        from openhac.compiler.hv_checks import check_hv_declarations
+        from openhac.compiler.context_gen import auto_decoupling_intents
+
+        spice_audit = getattr(state.board, "_spice_signoff_audit", None)
+        ctx = build_electrical_context(state.board, spice_audit=spice_audit)
+        state.board._electrical_context = ctx  # type: ignore[attr-defined]
+        auto_decoupling_intents(state.board)
+        emit_impedance_netclasses(state.board)
+        check_thermal(state.board, ctx, fabrication=fab)
+        check_hv_declarations(state.board, fabrication=fab)
+        emi = run_emi_checks(state.board, fabrication=fab)
+        for msg in emi:
+            if fab and msg.startswith(("SIG-012", "SIG-016")):
+                from openhac.core.base import OpenHaCError
+
+                # Only hard-fail SIG-012/016 under fab when explicitly required.
+                qg = getattr(state.board, "quality_gates", None) or {}
+                if qg.get("require_decoupling_distance") or msg.startswith("SIG-016"):
+                    if not (
+                        hasattr(state.board, "has_waiver")
+                        and state.board.has_waiver(msg.split(":", 1)[0])
+                    ):
+                        if msg.startswith("SIG-016") and not qg.get("require_agnd_dgnd_tie", fab):
+                            logger.warning("%s", msg)
+                        else:
+                            raise OpenHaCError(msg)
+            else:
+                logger.warning("%s", msg)
+    except Exception as e:
+        from openhac.core.base import OpenHaCError
+
+        if isinstance(e, OpenHaCError) and fab:
+            raise
+        logger.warning("Extended physics/EMI checks: %s", e)
+
+
+def phase_design_report(state: CompileState) -> None:
+    """DOC-001: write EE design report beside other compile artifacts."""
+    try:
+        from openhac.compiler.design_report import generate_design_report
+
+        out_dir = Path(state.output_dir) if state.output_dir is not None else Path(".")
+        name = str(getattr(state.board, "name", None) or "board")
+        path = out_dir / f"{name}.design-report.md"
+        generate_design_report(
+            state.board,
+            output_path=path,
+            electrical_context=getattr(state.board, "_electrical_context", None),
+            spice_audit=getattr(state.board, "_spice_signoff_audit", None),
+            thermal_results=getattr(state.board, "_thermal_results", None),
+        )
+        state.board._design_report_path = str(path)  # type: ignore[attr-defined]
+    except Exception as e:
+        logger.warning("DOC-001 design report skipped: %s", e)
 
 
 def phase_pinout_coverage(state: CompileState) -> None:
@@ -604,8 +947,8 @@ def phase_pinout_coverage(state: CompileState) -> None:
                 )
         except RuntimeError:
             raise
-        except Exception:
-            pass
+        except Exception as _exc:
+            _note_suppressed(state, "phase_pinout_coverage: %s", _exc)
 
     # Allow opting out of the missing-pinout_json scan explicitly.
     gate = state.quality_gates.get("require_explicit_pinout_json", None)
@@ -667,6 +1010,7 @@ def phase_netlist_bom(state: CompileState) -> None:
         state.net_path,
         bom_path=state.bom_path,
         bom_profile=getattr(state.board, "bom_profile", None),
+        cir=state.cir,
     )
 
 
@@ -676,8 +1020,8 @@ def phase_catalog_overlay_info(state: CompileState) -> None:
         from openhac.database import catalog_overlay as co
 
         co.log_active_overlay_sources()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "phase_catalog_overlay_info: %s", _exc)
 
 
 def phase_footprint_pin_pad(state: CompileState) -> None:
@@ -724,8 +1068,8 @@ def phase_layout(state: CompileState) -> None:
         from openhac.compiler.placement_profile import apply_named_placement_profile
 
         apply_named_placement_profile()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "phase_layout: %s", _exc)
     _maybe_set_defer_copper_pours(state)
     if not bool(getattr(state.board, "_size_mm_unspecified", False)):
         logger.info(
@@ -769,7 +1113,7 @@ def phase_layout(state: CompileState) -> None:
         # Apply densify defaults *before* layout so packing/clearance affect Z3/autosize.
         apply_routability_env_defaults()
     except Exception as e:
-        logger.debug("routability env defaults (pre-layout) skipped: %s", e)
+        _note_suppressed(state, 'routability env defaults (pre-layout) skipped: %s', e)
 
     try:
         from openhac.compiler.pcb_placement import apply_pcbnew_pack_to_module_bboxes
@@ -778,7 +1122,7 @@ def phase_layout(state: CompileState) -> None:
         if n_pack:
             logger.info("Module bbox refinement (pcbnew footprint pack): %s module(s) enlarged.", n_pack)
     except Exception as e:
-        logger.debug("pcbnew module bbox pack skipped: %s", e)
+        _note_suppressed(state, 'pcbnew module bbox pack skipped: %s', e)
 
     # After pack sizes are known: merge IC↔LocalCaps into hierarchical Z3 rooms.
     try:
@@ -794,7 +1138,7 @@ def phase_layout(state: CompileState) -> None:
 
         maybe_autosize_board(state.board)
     except Exception as e:
-        logger.debug("Auto board sizing skipped: %s", e)
+        _note_suppressed(state, 'Auto board sizing skipped: %s', e)
 
     from openhac.compiler.layout_gen import generate_layout
 
@@ -819,7 +1163,7 @@ def phase_layout(state: CompileState) -> None:
         )
         logger.info("Wrote .kicad_pro with IPC netclasses (layout phase): %s", pro_path)
     except Exception as e:
-        logger.debug("Early .kicad_pro write skipped: %s", e)
+        _note_suppressed(state, 'Early .kicad_pro write skipped: %s', e)
 
     try:
         from openhac.compiler.pcb_placement import drain_omitted_footprint_refs
@@ -828,13 +1172,13 @@ def phase_layout(state: CompileState) -> None:
         state.omitted_footprint_refs = list(omitted)
         try:
             _stamp_board(state.board, "_last_omitted_footprint_refs", list(omitted))
-        except Exception:
-            pass
+        except Exception as _exc:
+            _note_suppressed(state, "phase_layout: %s", _exc)
         pad_w = getattr(state.board, "_last_pad_pin_warnings", None)
         if isinstance(pad_w, list):
             state.pad_pin_warnings = list(pad_w)
     except Exception as e:
-        logger.debug("omitted footprint drain skipped: %s", e)
+        _note_suppressed(state, 'omitted footprint drain skipped: %s', e)
     if state.compile_goal == "fabrication" and state.omitted_footprint_refs:
         from openhac.core.base import LayoutGenerationError
 
@@ -845,13 +1189,13 @@ def phase_layout(state: CompileState) -> None:
 
 
 def _dsn_ipc_width_args(state: CompileState) -> tuple[dict | None, bool | None]:
-    """IPC-2152 class/net widths to patch into Specctra DSN (autoroute or --no-route)."""
+    """IPC-2221 class/net widths to patch into Specctra DSN (autoroute or --no-route)."""
     req_w: dict = dict(getattr(state.board, "_last_ipc_netclass_widths_mm", None) or {})
     net_currents = dict(getattr(state.board, "_last_ipc_net_currents_a", None) or {})
     if net_currents:
-        from openhac.compiler.pcb_physics import _ipc2152_width_mm
+        from openhac.core.physics import ipc2221_width_mm
 
-        req_w["__net_widths_mm__"] = {n: _ipc2152_width_mm(a) for n, a in net_currents.items()}
+        req_w["__net_widths_mm__"] = {n: ipc2221_width_mm(a) for n, a in net_currents.items()}
     gates = dict(getattr(state.board, "quality_gates", None) or {})
     require_dsn = gates.get("require_dsn_ipc_widths")
     if require_dsn is None and state.compile_goal == "fabrication" and net_currents:
@@ -876,6 +1220,9 @@ def phase_autoroute(state: CompileState) -> None:
 
             try:
                 apply_physics_net_classes(board_obj, state.board, pcbnew)
+                from openhac.compiler.pcb_physics import apply_fab_via_floor
+
+                apply_fab_via_floor(board_obj, state.board, pcbnew)
             except Exception as e:
                 if state.compile_goal == "fabrication":
                     raise
@@ -898,7 +1245,7 @@ def phase_autoroute(state: CompileState) -> None:
 
                 sync_duplicate_pad_nets(board_obj, pcbnew)
             except Exception as e:
-                logger.debug("ABC-005 duplicate pad sync skipped: %s", e)
+                _note_suppressed(state, 'ABC-005 duplicate pad sync skipped: %s', e)
             drill_viols = audit_footprint_min_drills(board_obj, state.board, pcbnew)
             if drill_viols:
                 for msg in drill_viols[:12]:
@@ -959,7 +1306,7 @@ def phase_autoroute(state: CompileState) -> None:
                     board=state.board,
                 )
             except Exception as pro_e:
-                logger.debug("KiCad 9 net_settings rewrite after physics skipped: %s", pro_e)
+                _note_suppressed(state, 'KiCad 9 net_settings rewrite after physics skipped: %s', pro_e)
             state.pcbnew_board = board_obj
         except Exception as e:
             logger.warning("Failed to apply physics constraints: %s", e)
@@ -972,7 +1319,6 @@ def phase_autoroute(state: CompileState) -> None:
         return
     from openhac.compiler.autoroute_cli import (
         export_dsn_with_ipc_widths,
-        fallback_route_with_pcbnew,
         run_freerouting,
     )
     from openhac.core.base import FreeRoutingNotFoundError, AutorouterFailedError
@@ -982,11 +1328,14 @@ def phase_autoroute(state: CompileState) -> None:
     if not state.auto_route:
         # Placement-only: still write Specctra DSN with IPC widths for KiCad / FreeRouting later.
         try:
+            blocked = list(getattr(state.board, "_no_autoroute_net_names", None) or [])
             dsn_path = export_dsn_with_ipc_widths(
                 state.pcb_path,
                 required_netclass_widths_mm=req_w,
                 require_dsn_widths=require_dsn,
+                no_autoroute_nets=blocked or None,
             )
+            state.board._last_autoroute_path = "dsn_only"
             logger.info(
                 "Skipping FreeRouting (--no-route); Specctra DSN written at %s",
                 dsn_path,
@@ -995,40 +1344,41 @@ def phase_autoroute(state: CompileState) -> None:
             if state.compile_goal == "fabrication":
                 raise
             logger.warning("Specctra DSN export failed (--no-route): %s", e)
+            state.board._last_autoroute_path = "skipped"
         return
 
     logger.info("Running auto-router...")
-    try:
-        if state.board._no_autoroute_net_names:
-            # Stretch: FreeRouting cannot be told about per-net exclusions here, so we conservatively
-            # skip FreeRouting but still attempt a pcbnew fallback that can avoid those nets.
-            if state.compile_goal == "fabrication":
-                raise AutorouterFailedError(
-                    "Fabrication mode requires a production-grade routing flow; "
-                    "per-net no-autoroute exclusions are not supported in this handoff. "
-                    f"Blocked nets: {state.board._no_autoroute_net_names}."
-                )
-            raise FreeRoutingNotFoundError(
-                f"PCB-007: declare_no_autoroute_net() set for {state.board._no_autoroute_net_names}."
-            )
-        run_freerouting(
-            state.pcb_path,
-            required_netclass_widths_mm=req_w,
-            require_dsn_widths=require_dsn,
+    blocked = list(getattr(state.board, "_no_autoroute_net_names", None) or [])
+    if blocked:
+        logger.info(
+            "PRO-002: FreeRouting will exclude locked net(s) %s (other nets still route).",
+            blocked,
         )
+    try:
+        path_label = _route_best_of(
+            state.pcb_path,
+            lambda: run_freerouting(
+                state.pcb_path,
+                required_netclass_widths_mm=req_w,
+                require_dsn_widths=require_dsn,
+                no_autoroute_nets=blocked or None,
+            ),
+        )
+        state.board._last_autoroute_path = path_label or "freerouting"
     except FreeRoutingNotFoundError as e:
         if state.compile_goal == "fabrication":
             raise AutorouterFailedError(
                 f"Fabrication mode routing gate failed: {str(e).strip()} "
                 "(install/configure FreeRouting or switch compile_goal=handoff)."
             ) from e
-        # CI / dev machines often have pcbnew but not FreeRouting. Provide a best-effort
-        # fallback so the emitted .kicad_pcb contains tracks (useful for demos/tests),
-        # while still encouraging real routing via FreeRouting or KiCad for production.
-        logger.warning("%s Falling back to pcbnew minimal router.", str(e).strip())
-        fallback_route_with_pcbnew(
-            state.pcb_path, no_autoroute_nets=list(getattr(state.board, "_no_autoroute_net_names", None) or [])
+        # Leave the board unrouted (KiCad shows the ratsnest). A former fallback drew
+        # straight pad-to-pad tracks so the board "looked routed"; those tracks cross
+        # other nets, i.e. they were shorts presented as routing.
+        logger.warning(
+            "%s Board left UNROUTED: route it in KiCad or set FREEROUTING_JAR and recompile.",
+            str(e).strip(),
         )
+        state.board._last_autoroute_path = "unrouted"
 
     # A* leftover is opt-in only. It is a grid maze, not a PCB router; FreeRouting
     # owns copper. Set OPENHAC_ASTAR_LEFTOVER=1 to re-enable.
@@ -1075,6 +1425,115 @@ def phase_autoroute(state: CompileState) -> None:
             logger.warning("ABC-002 deferred copper pours failed: %s", e)
 
 
+def route_attempts() -> int:
+    raw = (os.environ.get("OPENHAC_ROUTE_ATTEMPTS") or "").strip()
+    try:
+        return max(1, min(20, int(raw))) if raw else 3
+    except ValueError:
+        return 3
+
+
+# KiCad DRC error types a routing attempt can cause. Others (e.g. drill_out_of_range before
+# the fab rules are applied, silk) are identical across attempts and must not force retries.
+_ROUTING_DRC_TYPES = frozenset({
+    "clearance", "shorting_items", "tracks_crossing", "hole_clearance", "copper_edge_clearance",
+    "hole_to_hole", "track_width", "via_diameter", "annular_width", "track_dangling",
+    "via_dangling", "solder_mask_bridge", "diff_pair_gap_out_of_range",
+})
+
+
+def _route_score(pcb_path) -> tuple | None:
+    """(unconnected, routing DRC errors, vias) from KiCad's DRC; lower is better. None if unavailable."""
+    from openhac.compiler.board_metrics import pcb_drc_metrics, pcb_file_metrics
+
+    try:
+        # pcbnew's save after the SES import can write Default-only net settings; DRC would then
+        # judge fine-pitch (narrower) tracks against the wrong class and every attempt would
+        # look broken. Score against the compile-time classes.
+        from openhac.compiler.project_gen import restore_kicad_pro_net_settings
+
+        restore_kicad_pro_net_settings(pcb_path)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("net settings restore before route scoring skipped: %s", e)
+    drc = pcb_drc_metrics(pcb_path)
+    if not drc.get("drc_ran"):
+        return None
+    types = drc.get("drc_error_types") or {}
+    routing_errors = sum(n for t, n in types.items() if t in _ROUTING_DRC_TYPES)
+    if types:
+        logger.info("Routing attempt DRC errors by type: %s", types)
+    return (int(drc.get("unconnected", 0)), routing_errors, int(pcb_file_metrics(pcb_path).get("vias", 0)))
+
+
+def _project_rules_snapshot(pcb: Path) -> dict:
+    """The compile-time board rules and custom DRC file, taken before routing."""
+    snap: dict = {}
+    pro, dru = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")
+    try:
+        data = json.loads(pro.read_text(encoding="utf-8"))
+        snap["rules"] = ((data.get("board") or {}).get("design_settings") or {}).get("rules")
+    except Exception as e:  # noqa: BLE001
+        logger.debug("project rules snapshot skipped: %s", e)
+    if dru.is_file():
+        snap["dru"] = dru.read_text(encoding="utf-8")
+    return snap
+
+
+def _restore_project_rules(pcb: Path, snap: dict) -> None:
+    """pcbnew's save after the SES import rewrites ``design_settings.rules`` with KiCad
+    defaults (edge clearance 0.5, hole 0.3, track 0.2 mm); attempts were then scored against
+    rules the delivered project does not use. Put the compile-time rules back."""
+    pro, dru = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")
+    if snap.get("rules") and pro.is_file():
+        try:
+            data = json.loads(pro.read_text(encoding="utf-8"))
+            data.setdefault("board", {}).setdefault("design_settings", {})["rules"] = snap["rules"]
+            pro.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception as e:  # noqa: BLE001
+            logger.debug("project rules restore skipped: %s", e)
+    if "dru" in snap:
+        dru.write_text(snap["dru"], encoding="utf-8")
+
+
+def _route_best_of(pcb_path, route_once) -> str:
+    """Route, and while the result is incomplete or has DRC errors, re-route from the placed board.
+
+    FreeRouting 2.x shuffles its net order with an unseeded ``java.util.Random``, so the same
+    DSN routes differently on each run (observed: 0 vs 2 unconnected on an unchanged board).
+    Re-running is therefore a real second chance; the best attempt is kept.
+    """
+    import shutil
+
+    pcb = Path(pcb_path)
+    placed = pcb.with_name(pcb.name + ".placed")
+    shutil.copy2(pcb, placed)
+    rules = _project_rules_snapshot(pcb)
+    best: tuple | None = None
+    best_copy = pcb.with_name(pcb.name + ".best")
+    label = ""
+    try:
+        for attempt in range(1, route_attempts() + 1):
+            if attempt > 1:
+                shutil.copy2(placed, pcb)
+            label = str(route_once() or "")
+            _restore_project_rules(pcb, rules)
+            score = _route_score(pcb)
+            if score is None:  # no kicad-cli: cannot compare, keep the first result
+                return label
+            logger.info("Routing attempt %d: unconnected=%d routing_drc_errors=%d vias=%d", attempt, *score)
+            if best is None or score < best:
+                best = score
+                shutil.copy2(pcb, best_copy)
+            if best[:2] == (0, 0):
+                break
+        if best_copy.is_file():
+            shutil.copy2(best_copy, pcb)
+        return label
+    finally:
+        for f in (placed, best_copy):
+            f.unlink(missing_ok=True)
+
+
 def phase_routing_metrics(state: CompileState) -> None:
     """Collect routing metrics and enforce minimal quality thresholds."""
     if state.skip_layout:
@@ -1089,8 +1548,8 @@ def phase_routing_metrics(state: CompileState) -> None:
     state.pcb_metrics = dict(metrics or {})
     try:
         _stamp_board(state.board, "_last_pcb_metrics", dict(state.pcb_metrics))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "phase_routing_metrics: %s", _exc)
 
     if not state.auto_route:
         return
@@ -1113,14 +1572,48 @@ def phase_routing_metrics(state: CompileState) -> None:
         raise AutorouterFailedError(
             f"Fabrication mode routing gate: via_count={vc} exceeds max_via_count={thr['max_via_count']}."
         )
-    # FAB-021: unrouted connectivity fails fabrication (unless quality_gates allow).
+    # FAB-021 / FAB-062: unrouted connectivity fails fabrication unless allow + named waiver.
+    from openhac.core.base import OpenHaCError
+
     allow_unrouted = bool(state.quality_gates.get("allow_unrouted_nets", False))
     ur = int(state.pcb_metrics.get("unrouted_net_count", 0) or 0)
-    if ur > 0 and not allow_unrouted:
-        raise AutorouterFailedError(
-            f"FAB-021: fabrication mode routing gate: unrouted_net_count={ur} "
-            "(set Board.quality_gates['allow_unrouted_nets']=True only for intentional open nets)."
+    if ur <= 0:
+        return
+    qg_waivers = dict(state.quality_gates.get("waivers") or {})
+    qg_fab021 = qg_waivers.get("FAB-021")
+    board_waived = bool(hasattr(state.board, "has_waiver") and state.board.has_waiver("FAB-021"))
+    has_named_waiver = board_waived or bool(qg_fab021)
+    if allow_unrouted and has_named_waiver:
+        reason = ""
+        source = ""
+        if board_waived:
+            source = "Board.waive(FAB-021)"
+            for w in getattr(state.board, "_waivers", None) or []:
+                if str((w or {}).get("rule_id") or "") == "FAB-021":
+                    reason = str((w or {}).get("reason") or "")
+                    break
+        else:
+            source = "quality_gates.waivers.FAB-021"
+            reason = str(qg_fab021) if not isinstance(qg_fab021, bool) else ""
+        logger.warning(
+            "FAB-021: allowing unrouted_net_count=%s via waiver %s%s",
+            ur,
+            source,
+            f" ({reason})" if reason else "",
         )
+        _record_used_waiver(state, "FAB-021", source=source, reason=reason)
+        return
+    if allow_unrouted and not has_named_waiver:
+        raise OpenHaCError(
+            f"FAB-021: allow_unrouted_nets=True but no named waiver (unrouted_net_count={ur}). "
+            "Call Board.waive('FAB-021', reason='...') or set "
+            "Board.quality_gates['waivers']['FAB-021'] = '<reason>'."
+        )
+    raise AutorouterFailedError(
+        f"FAB-021: fabrication mode routing gate: unrouted_net_count={ur} "
+        "(set Board.quality_gates['allow_unrouted_nets']=True and Board.waive('FAB-021', reason=...) "
+        "for intentional open nets)."
+    )
 
 
 def phase_schematic(state: CompileState) -> None:
@@ -1171,7 +1664,18 @@ def phase_schematic(state: CompileState) -> None:
         logger.exception("OpenHaC generated symbol library failed; schematic may show missing symbols (?)")
         sym_path, embed_syms = None, None
 
-    if sym_path is None and parts:
+    def _needs_synth_symbols() -> bool:
+        # Nothing to write when every part has a KiCad library symbol: not a failure.
+        from openhac.schematic.resolve import resolve_part_symbol
+
+        try:
+            return any(
+                resolve_part_symbol(p, signoff=bool(state.schematic_signoff)).source == "synth" for p in parts
+            )
+        except Exception:
+            return True
+
+    if sym_path is None and parts and _needs_synth_symbols():
         logger.warning(
             "No project-local .kicad_sym was produced; schematic symbols may show as '?' in KiCad. "
             "Check component pin data and prior errors."
@@ -1187,7 +1691,10 @@ def phase_schematic(state: CompileState) -> None:
         signoff=bool(state.schematic_signoff),
         project_name=state.project_name,
         hierarchical=hierarchical_mode or None,
-        circuit_ir=getattr(state, "cir", None),
+        # The emitter walks the live graph (verified by SSO-001 parity). Its circuit_ir
+        # sheet-merge branch has never been exercised (state.cir did not exist before), so
+        # it is not switched on implicitly here.
+        circuit_ir=None,
     )
 
     if state.schematic_signoff:
@@ -1245,7 +1752,6 @@ def phase_schematic(state: CompileState) -> None:
 
 def phase_manifest(state: CompileState) -> None:
     from openhac.compiler.compile_manifest import write_compile_manifest
-    from openhac.core.board import _artifact_path
     from openhac.compiler.post_report import write_compile_post_report
 
     try:
@@ -1260,7 +1766,7 @@ def phase_manifest(state: CompileState) -> None:
         write_hs_netclass_handoff(state.board, out_dir, state.project_name)
         write_rf_emc_checklist(state.board, out_dir, state.project_name)
     except Exception as e:
-        logger.debug("ABC handoff artifacts skipped: %s", e)
+        _note_suppressed(state, 'ABC handoff artifacts skipped: %s', e)
 
     sidecar = bool(getattr(state.board, "write_manifest_sha256_sidecar", False))
     if os.environ.get("OPENHAC_MANIFEST_SHA256_SIDECAR", "").lower() in ("1", "true", "yes"):
@@ -1270,20 +1776,22 @@ def phase_manifest(state: CompileState) -> None:
     try:
         write_compile_post_report(state)
     except Exception as e:
-        logger.debug("Post-report generation failed (continuing): %s", e)
+        _note_suppressed(state, 'Post-report generation failed (continuing): %s', e)
 
     try:
         _stamp_board(state.board, "_last_enrich_metrics", dict(state.enrich_metrics or {}))
         _stamp_board(state.board, "_last_enrich_failures", list(state.enrich_failures or []))
         _stamp_board(state.board, "_last_omitted_footprint_refs", list(state.omitted_footprint_refs or []))
+        _stamp_board(state.board, "_last_pcb_parity", dict(state.pcb_parity or {}))
+        _stamp_board(state.board, "_last_suppressed_errors", list(state.suppressed_errors))
         _stamp_board(state.board, "_last_pad_pin_warnings", list(state.pad_pin_warnings or []))
         _stamp_board(state.board, "_last_network_allowed", state.network_allowed_at_compile)
         _stamp_board(state.board, "_last_kicad_pcb_drc_report", state.kicad_pcb_drc_report)
         _stamp_board(state.board, "_last_phase_ms", dict(state.phase_ms or {}))
         _stamp_board(state.board, "_lean_manifest", bool(state.lean_manifest))
         _stamp_board(state.board, "_compile_profile", str(getattr(state, "compile_profile", "") or ""))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "phase_manifest: %s", _exc)
 
     write_compile_manifest(
         state.project_name,
@@ -1341,21 +1849,28 @@ DEFAULT_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
     phase_groom_metadata,
     phase_fixup_power_flags,  # Must run after phase_groom_metadata so net types are set (CODE-005)
     phase_placement_intent,
+    phase_source_parts,
+    phase_elaborate,
     phase_erc_drc,
+    phase_design_report,
     phase_pinout_coverage,
     phase_interface_validation,
     phase_netlist_bom,
     phase_catalog_overlay_info,
     phase_footprint_pin_pad,
     phase_layout,
+    phase_pose_delta,
     phase_post_layout_checks,
     phase_autoroute,
     phase_routing_metrics,
     phase_kicad_pcb_drc,
+    phase_verify_constraints,
+    phase_pcb_parity,
     phase_schematic,
     phase_eco,
     phase_manifest,
     phase_release_zip,
+    phase_completeness_gate,
 )
 
 # Stable ordered names for manifest / audit (STR-002 / SW-006).
@@ -1378,6 +1893,7 @@ PREVIEW_PCB_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
     phase_placement_intent,
     phase_netlist_bom,
     phase_layout,
+    phase_pose_delta,
     phase_schematic,
     phase_eco,
     phase_manifest,
@@ -1465,10 +1981,21 @@ def _reset_layout_transients_for_retry(state: CompileState) -> None:
             n += 1
         mod.placed_x = None
         mod.placed_y = None
+        # Drop hierarchical merge state so cluster_affinity can rebuild cleanly.
+        # Keep ``_cluster_parent`` from ``Module.cluster_with`` (design intent).
         if hasattr(mod, "_z3_skip"):
             mod._z3_skip = False
         if hasattr(mod, "_placement_anchor"):
             mod._placement_anchor = None
+        if hasattr(mod, "_placement_offset_mm"):
+            mod._placement_offset_mm = (0.0, 0.0)
+        core = getattr(mod, "_cluster_core_wh", None)
+        if core is not None:
+            try:
+                mod.width = float(core[0])
+                mod.height = float(core[1])
+            except Exception as _exc:
+                _note_suppressed(state, "_reset_layout_transients_for_retry: %s", _exc)
     if getattr(state, "started_with_autosize", False):
         board._size_mm_unspecified = True
         board.size_mm = (1.0, 1.0)
@@ -1483,8 +2010,8 @@ def _repair_after_failure(state: CompileState, err: Exception) -> None:
         from openhac.compiler.layout_heuristics import apply_layout_heuristics
 
         apply_layout_heuristics(state.board)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "_repair_after_failure: %s", _exc)
 
     # Optional: auto-expand board outline on fit violations (useful for early iterations).
     try:
@@ -1511,8 +2038,8 @@ def _repair_after_failure(state: CompileState, err: Exception) -> None:
                 os.environ["OPENHAC_MODULE_CLEARANCE_MM"] = str(clr + 1.0)
                 # Keep pack inflate stable — growing it while freezing size_mm is counterproductive.
                 # Do NOT setdefault PACK_INFLATE=2.2 (that permanently sparsifies subsequent boards).
-            except Exception:
-                pass
+            except Exception as _exc:
+                _note_suppressed(state, "_repair_after_failure: %s", _exc)
             try:
                 # Re-enable autosize so the next attempt can grow the outline.
                 _stamp_board(state.board, "_size_mm_unspecified", True)
@@ -1546,21 +2073,21 @@ def _repair_after_failure(state: CompileState, err: Exception) -> None:
             try:
                 _stamp_board(state.board, "_size_mm_unspecified", False)
                 _stamp_board(state.board, "_repair_expand_mm_total", already + expand)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _note_suppressed(state, "_repair_after_failure: %s", _exc)
             # Nudge placement gaps for retry
             import os as _os
 
             try:
                 gap = float(_os.environ.get("OPENHAC_PLACEMENT_FP_GAP_MM", "2") or 2)
                 _os.environ["OPENHAC_PLACEMENT_FP_GAP_MM"] = str(gap + 0.5)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _note_suppressed(state, "_repair_after_failure: %s", _exc)
             logger.warning(
                 "ABC-007 repair: expanded board size to %sx%smm (expand=%s, cumulative=%.1f).",
                 *state.board.size_mm,
                 expand,
                 getattr(state.board, "_repair_expand_mm_total", expand),
             )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _note_suppressed(state, "_repair_after_failure: %s", _exc)

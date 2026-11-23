@@ -1,0 +1,332 @@
+"""SIG-010 — controlled-impedance solver for the compile path.
+
+Closed-form models (quasi-static; no dispersion, roughness or solder mask):
+
+* microstrip  — Hammerstad & Jensen (1980) with thickness correction; ~1% vs. field
+  solvers for 0.05 < w/h < 20.
+* stripline   — Wheeler (1978) symmetric stripline with finite thickness; ~1%.
+* cpw         — coplanar waveguide on a finite substrate, no bottom ground
+  (conformal mapping, exact elliptic integrals).
+* gcpw        — conductor-backed (grounded) CPW: the usual case on a PCB with a
+  ground plane under the line (conformal mapping, exact elliptic integrals).
+* diff_pair   — edge-coupled microstrip, IPC-2141A coupling approximation
+  ``Zdiff = 2·Z0·(1 − 0.48·exp(−0.96·s/h))``; ~±10%. Treat as a starting point and
+  confirm with the fab's stackup calculator.
+
+Every solver searches over a bounded geometry range and raises
+:class:`ImpedanceTargetError` when the target is not reachable, instead of returning
+the search bound as if it were a solution. Results report the impedance the returned
+geometry actually achieves.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Callable
+from typing import Any
+
+from openhac.rf.geometry import Substrate
+
+logger = logging.getLogger("openhac.impedance")
+
+#: Narrowest/widest geometry the solvers will return (mm).
+MIN_FEATURE_MM = 0.05
+MAX_FEATURE_MM = 20.0
+
+
+class ImpedanceTargetError(ValueError):
+    """The requested impedance cannot be met within the solver's geometry range."""
+
+
+# --------------------------------------------------------------------------------------
+# Numerical helpers
+# --------------------------------------------------------------------------------------
+
+
+def _agm(a: float, b: float) -> float:
+    for _ in range(200):
+        if abs(a - b) <= 1e-15 * a:
+            break
+        a, b = (a + b) / 2.0, math.sqrt(a * b)
+    return a
+
+
+def ellipk(k: float) -> float:
+    """Complete elliptic integral of the first kind K(k) (modulus *k*), via the AGM."""
+    if not 0.0 <= k < 1.0:
+        raise ValueError(f"elliptic modulus must be in [0, 1), got {k}")
+    return math.pi / (2.0 * _agm(1.0, math.sqrt((1.0 - k) * (1.0 + k))))
+
+
+def _k_ratio(k: float, kp: float | None = None) -> float:
+    """K(k) / K(k') with k' = sqrt(1 − k²) (pass *kp* when it is known more precisely).
+
+    Uses K(k) = π / (2·agm(1, k')) and K(k') = π / (2·agm(1, k)), which stays accurate
+    when k or k' approaches 0 (very wide or very narrow geometry on thin dielectrics).
+    """
+    if kp is None:
+        if not 0.0 < k < 1.0:
+            raise ValueError(f"elliptic modulus must be in (0, 1), got {k}")
+        kp = math.sqrt((1.0 - k) * (1.0 + k))
+    return _agm(1.0, k) / _agm(1.0, kp)
+
+
+def _log_cosh(x: float) -> float:
+    return x + math.log1p(math.exp(-2.0 * x)) - math.log(2.0)
+
+
+def _log_sinh(x: float) -> float:
+    return x + math.log1p(-math.exp(-2.0 * x)) - math.log(2.0)
+
+
+def _solve_monotonic(
+    z_of: Callable[[float], float],
+    target: float,
+    lo: float,
+    hi: float,
+    *,
+    what: str,
+) -> float:
+    """Bisect *x* in [lo, hi] for ``z_of(x) == target``; *z_of* must be monotonic."""
+    z_lo, z_hi = z_of(lo), z_of(hi)
+    zmin, zmax = min(z_lo, z_hi), max(z_lo, z_hi)
+    if not zmin <= target <= zmax:
+        raise ImpedanceTargetError(
+            f"{what}: {target:.1f} Ω is outside the reachable range "
+            f"{zmin:.1f}–{zmax:.1f} Ω for geometry {lo:g}–{hi:g} mm on this stackup."
+        )
+    increasing = z_hi > z_lo
+    for _ in range(100):
+        mid = (lo + hi) / 2.0
+        if (z_of(mid) < target) == increasing:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-7:
+            break
+    return (lo + hi) / 2.0
+
+
+# --------------------------------------------------------------------------------------
+# Forward models: geometry -> impedance
+# --------------------------------------------------------------------------------------
+
+
+def microstrip_z0(w_mm: float, sub: Substrate) -> float:
+    """Microstrip characteristic impedance (Ω), Hammerstad & Jensen with thickness."""
+    h, t, er = sub.h_mm, sub.t_mm, sub.er
+    u = w_mm / h
+
+    def z01(x: float) -> float:
+        f = 6.0 + (2.0 * math.pi - 6.0) * math.exp(-((30.666 / x) ** 0.7528))
+        return 60.0 * math.log(f / x + math.sqrt(1.0 + (2.0 / x) ** 2))
+
+    def eps_e(x: float) -> float:
+        a = 1.0 + math.log((x**4 + (x / 52.0) ** 2) / (x**4 + 0.432)) / 49.0 + math.log(
+            1.0 + (x / 18.1) ** 3
+        ) / 18.7
+        b = 0.564 * ((er - 0.9) / (er + 3.0)) ** 0.053
+        return (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * (1.0 + 10.0 / x) ** (-a * b)
+
+    if t > 0:
+        tn = t / h
+        coth = 1.0 / math.tanh(math.sqrt(6.517 * u))
+        du1 = tn / math.pi * math.log(1.0 + 4.0 * math.e / (tn * coth**2))
+        dur = 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(er - 1.0))) * du1
+        u1, ur = u + du1, u + dur
+    else:
+        u1 = ur = u
+    eff = eps_e(ur) * (z01(u1) / z01(ur)) ** 2
+    return z01(ur) / math.sqrt(eff)
+
+
+def stripline_z0(w_mm: float, sub: Substrate) -> float:
+    """Symmetric stripline impedance (Ω), Wheeler with finite thickness.
+
+    ``sub.h_mm`` is the dielectric between the trace and *each* plane, so the plane
+    spacing is ``b = 2·h + t``.
+    """
+    t, er = sub.t_mm, sub.er
+    b = 2.0 * sub.h_mm + t
+    if t > 0:
+        x = t / b
+        m = 2.0 / (1.0 + (2.0 / 3.0) * x / (1.0 - x))
+        dw = (x / (math.pi * (1.0 - x))) * (
+            1.0
+            - 0.5
+            * math.log((x / (2.0 - x)) ** 2 + ((0.0796 * x) / (w_mm / b + 1.1 * x)) ** m)
+        )
+        w_eff = w_mm / (b - t) + dw
+    else:
+        w_eff = w_mm / b
+    inv = 1.0 / w_eff
+    return (30.0 / math.sqrt(er)) * math.log(
+        1.0 + (4.0 / math.pi) * inv * ((8.0 / math.pi) * inv + math.sqrt(((8.0 / math.pi) * inv) ** 2 + 6.27))
+    )
+
+
+def cpw_z0(w_mm: float, gap_mm: float, sub: Substrate) -> float:
+    """Coplanar waveguide (no bottom ground) on a substrate of height h (Ω)."""
+    h, er = sub.h_mm, sub.er
+    a, b = w_mm / 2.0, w_mm / 2.0 + gap_mm
+    k0 = a / b
+    k1 = math.sinh(math.pi * a / (2.0 * h)) / math.sinh(math.pi * b / (2.0 * h))
+    eff = 1.0 + (er - 1.0) / 2.0 * _k_ratio(k1) / _k_ratio(k0)
+    return 30.0 * math.pi / math.sqrt(eff) / _k_ratio(k0)
+
+
+def gcpw_z0(w_mm: float, gap_mm: float, sub: Substrate) -> float:
+    """Conductor-backed (grounded) coplanar waveguide (Ω)."""
+    h, er = sub.h_mm, sub.er
+    a, b = w_mm / 2.0, w_mm / 2.0 + gap_mm
+    r0 = _k_ratio(a / b)
+    xa, xb = math.pi * a / (2.0 * h), math.pi * b / (2.0 * h)
+    k3 = math.tanh(xa) / math.tanh(xb)
+    # 1 − k3 = sinh(xb − xa) / (cosh(xa)·sinh(xb)); the direct form rounds to 0 once tanh saturates.
+    one_minus = math.exp(math.log(math.sinh(xb - xa)) - _log_cosh(xa) - _log_sinh(xb))
+    r3 = _k_ratio(k3, math.sqrt(one_minus * (2.0 - one_minus)))
+    q = r3 / r0
+    eff = (1.0 + er * q) / (1.0 + q)
+    return 60.0 * math.pi / math.sqrt(eff) / (r0 + r3)
+
+
+def diff_microstrip_zdiff(w_mm: float, gap_mm: float, sub: Substrate) -> float:
+    """Edge-coupled microstrip differential impedance (Ω), IPC-2141A approximation."""
+    return 2.0 * microstrip_z0(w_mm, sub) * (1.0 - 0.48 * math.exp(-0.96 * gap_mm / sub.h_mm))
+
+
+# --------------------------------------------------------------------------------------
+# Solvers: impedance -> geometry
+# --------------------------------------------------------------------------------------
+
+
+def _substrate_from_board(board) -> Substrate:
+    stack = getattr(board, "stackup", None) or getattr(board, "_stackup", None) or {}
+    if isinstance(stack, dict):
+        er = float(stack.get("er") or stack.get("dk") or 4.4)
+        h = float(stack.get("h_mm") or stack.get("dielectric_mm") or 0.2)
+        t = float(stack.get("t_mm") or stack.get("copper_mm") or 0.035)
+        return Substrate(er=er, h_mm=h, t_mm=t)
+    return Substrate()
+
+
+def solve_microstrip_width_mm(z0: float, substrate: Substrate | None = None) -> float:
+    sub = substrate or Substrate()
+    return _solve_monotonic(
+        lambda w: microstrip_z0(w, sub), float(z0), MIN_FEATURE_MM, MAX_FEATURE_MM, what="microstrip"
+    )
+
+
+def solve_stripline_width_mm(z0: float, substrate: Substrate | None = None) -> float:
+    sub = substrate or Substrate()
+    return _solve_monotonic(
+        lambda w: stripline_z0(w, sub), float(z0), MIN_FEATURE_MM, MAX_FEATURE_MM, what="stripline"
+    )
+
+
+#: Default coplanar gap when solving for width (mm): comfortably above typical fab minimums.
+DEFAULT_COPLANAR_GAP_MM = 0.15
+
+
+def _solve_coplanar(
+    z_fn: Callable[[float, float, Substrate], float],
+    z0: float,
+    sub: Substrate,
+    width_mm: float | None,
+    gap_mm: float | None,
+    what: str,
+) -> dict[str, float]:
+    """Fix one dimension and solve the other: gap given *width_mm*, else width at *gap_mm*."""
+    if width_mm:
+        w = float(width_mm)
+        gap = _solve_monotonic(lambda g: z_fn(w, g, sub), float(z0), MIN_FEATURE_MM, 5.0, what=what)
+    else:
+        gap = float(gap_mm or DEFAULT_COPLANAR_GAP_MM)
+        w = _solve_monotonic(lambda x: z_fn(x, gap, sub), float(z0), MIN_FEATURE_MM, MAX_FEATURE_MM, what=what)
+    return {"width_mm": w, "gap_mm": gap, "z0_ohm": z_fn(w, gap, sub)}
+
+
+def solve_cpw_mm(
+    z0: float,
+    substrate: Substrate | None = None,
+    *,
+    width_mm: float | None = None,
+    gap_mm: float | None = None,
+) -> dict[str, float]:
+    """CPW (no bottom ground): width at a fixed gap, or gap at a fixed *width_mm*."""
+    return _solve_coplanar(cpw_z0, z0, substrate or Substrate(), width_mm, gap_mm, "cpw")
+
+
+def solve_gcpw_mm(
+    z0: float,
+    substrate: Substrate | None = None,
+    *,
+    width_mm: float | None = None,
+    gap_mm: float | None = None,
+) -> dict[str, float]:
+    """Grounded CPW: width at a fixed gap, or gap at a fixed *width_mm*."""
+    return _solve_coplanar(gcpw_z0, z0, substrate or Substrate(), width_mm, gap_mm, "gcpw")
+
+
+def solve_diff_pair_mm(
+    zdiff: float,
+    substrate: Substrate | None = None,
+    *,
+    gap_ratio: float = 1.0,
+) -> dict[str, float | str]:
+    """Edge-coupled microstrip width for *zdiff* with ``gap = gap_ratio · width``."""
+    sub = substrate or Substrate()
+    ratio = float(gap_ratio)
+    w = _solve_monotonic(
+        lambda x: diff_microstrip_zdiff(x, ratio * x, sub),
+        float(zdiff),
+        MIN_FEATURE_MM,
+        MAX_FEATURE_MM,
+        what="diff pair",
+    )
+    gap = ratio * w
+    return {
+        "width_mm": w,
+        "gap_mm": gap,
+        "zdiff_ohm": diff_microstrip_zdiff(w, gap, sub),
+        "z0_single_ohm": microstrip_z0(w, sub),
+        "model": "IPC-2141A edge-coupled microstrip (approx. ±10%)",
+    }
+
+
+def emit_impedance_netclasses(board) -> list[dict[str, Any]]:
+    """Build netclass intents for declared controlled-Z / diff-pair nets (SIG-010/011)."""
+    sub = _substrate_from_board(board)
+    out: list[dict[str, Any]] = []
+
+    for entry in getattr(board, "_controlled_impedance", None) or []:
+        if not isinstance(entry, dict):
+            continue
+        z0 = float(entry.get("z0") or entry.get("impedance_ohm") or 50.0)
+        nets = list(entry.get("nets") or [])
+        geom = str(entry.get("geometry") or "microstrip")
+        if geom == "stripline":
+            w = solve_stripline_width_mm(z0, sub)
+            out.append({"nets": nets, "z0_ohm": stripline_z0(w, sub), "width_mm": w, "geometry": geom})
+        elif geom in ("cpw", "gcpw"):
+            solver = solve_gcpw_mm if geom == "gcpw" else solve_cpw_mm
+            out.append({"nets": nets, **solver(z0, sub), "geometry": geom})
+        else:
+            w = solve_microstrip_width_mm(z0, sub)
+            out.append({"nets": nets, "z0_ohm": microstrip_z0(w, sub), "width_mm": w, "geometry": "microstrip"})
+
+    for pair in getattr(board, "_diff_pairs", None) or []:
+        if not isinstance(pair, dict):
+            continue
+        zdiff = float(pair.get("zdiff") or pair.get("impedance_ohm") or 90.0)
+        nets = [pair.get("pos") or pair.get("a"), pair.get("neg") or pair.get("b")]
+        tol = float(pair.get("length_match_mm") or pair.get("skew_mm") or 0.1)
+        d: dict[str, Any] = dict(solve_diff_pair_mm(zdiff, sub))
+        d["nets"] = [n for n in nets if n]
+        d["length_match_mm"] = tol
+        d["geometry"] = "diff_pair"
+        out.append(d)
+
+    board._impedance_netclasses = out  # type: ignore[attr-defined]
+    return out

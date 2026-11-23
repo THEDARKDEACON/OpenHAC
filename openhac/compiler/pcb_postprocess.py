@@ -235,12 +235,9 @@ def apply_copper_pour_intents(pcb, board, pcbnew_mod) -> int:
 
         try:
             pcb.Add(z)
-        except Exception:
-            try:
-                pcb.AddArea(z, lid, ni.GetNetCode(), poly, True)
-            except Exception:
-                logger.warning("Failed to add zone object for net %r on %s.", net_name, layer)
-                continue
+        except Exception as e:
+            logger.warning("Failed to add zone object for net %r on %s: %s", net_name, layer, e)
+            continue
 
         added += 1
 
@@ -256,25 +253,33 @@ def apply_copper_pour_intents(pcb, board, pcbnew_mod) -> int:
 
 
 def apply_high_current_polygons(pcb, board, pcbnew_mod) -> int:
-    """Enterprise Phase D: Post-Route Copper Reinforcement.
+    """Enterprise Phase D: Post-Route Copper Reinforcement (PWR-026).
 
-    For nets tagged with current above ``OPENHAC_HIGH_CURRENT_ZONE_MIN_A`` (default
-    10 A), create a copper zone covering the pad bbox on F.Cu/B.Cu. IPC-2152
-    ``set_net_current`` values below that threshold stay as tracks (pouring 1–2 A
-    rails as board-wide zones before FreeRouting leaves those nets unrouted).
+    For nets whose current exceeds ``OPENHAC_HIGH_CURRENT_ZONE_MIN_A`` (default 5 A)
+    — or whose IPC-2221 required width exceeds 2 mm — create a copper zone covering
+    the pad bbox on F.Cu/B.Cu. Currents come from ``collect_net_currents_a`` /
+    ElectricalContext, not only ``_high_current_nets``.
     """
-    nets = getattr(board, "_high_current_nets", {})
-    if not nets:
-        return 0
+    from openhac.compiler.pcb_physics import collect_net_currents_a
+    from openhac.core.physics import ipc2221_width_mm
+
     try:
-        min_a = float(os.environ.get("OPENHAC_HIGH_CURRENT_ZONE_MIN_A", "10") or 10)
+        min_a = float(os.environ.get("OPENHAC_HIGH_CURRENT_ZONE_MIN_A", "5") or 5)
     except Exception:
-        min_a = 10.0
-    nets = {
-        name: info
-        for name, info in nets.items()
-        if float((info or {}).get("current_a") or 0.0) > min_a
-    }
+        min_a = 5.0
+    collected = collect_net_currents_a(board)
+    # Merge legacy _high_current_nets
+    for name, info in (getattr(board, "_high_current_nets", None) or {}).items():
+        amps = float((info or {}).get("current_a") or info or 0.0) if isinstance(info, dict) else float(info or 0.0)
+        if amps > 0:
+            collected[str(name)] = max(collected.get(str(name), 0.0), amps)
+    nets = {}
+    for name, amps in collected.items():
+        if amps <= 0:
+            continue
+        need_w = ipc2221_width_mm(amps)
+        if amps > min_a or need_w > 2.0:
+            nets[name] = {"current_a": amps}
     if not nets:
         return 0
 
@@ -389,11 +394,42 @@ def _choose_mounting_hole_fp(pretty_dir: str, diameter_mm: float) -> str:
     return "MountingHole_3.2mm_M3"
 
 
+def _pads_bbox(fp):
+    """Union of the footprint's pad boxes (pcbnew BOX2I), or None."""
+    box = None
+    try:
+        for pad in fp.Pads():
+            bb = pad.GetBoundingBox()
+            if box is None:
+                box = bb
+            else:
+                box.Merge(bb)
+    except Exception:
+        return None
+    return box
+
+
+def _warn_hole_off_board(fp, edges_bb, rec) -> None:
+    if edges_bb is None:
+        return
+    try:
+        bb = _pads_bbox(fp) or fp.GetBoundingBox(False, False)
+        inside = (bb.GetLeft() >= edges_bb.GetLeft() and bb.GetTop() >= edges_bb.GetTop()
+                  and bb.GetRight() <= edges_bb.GetRight() and bb.GetBottom() <= edges_bb.GetBottom())
+    except Exception:
+        return
+    if not inside:
+        logger.warning("Mounting hole at (%.2f, %.2f) mm crosses the declared board edge.",
+                       float(rec.get("x_mm", 0)), float(rec.get("y_mm", 0)))
+
+
 def apply_mounting_hole_intents(pcb, board, pcbnew_mod) -> int:
     """Emit mounting hole footprints for declared mounting hole intents (PCB-010 stretch).
 
     Returns number of footprints added.
     """
+    from openhac.compiler.global_place import fixed_outline_mm
+
     intents = list(getattr(board, "_mounting_hole_intents", None) or [])
     if not intents:
         return 0
@@ -449,10 +485,14 @@ def apply_mounting_hole_intents(pcb, board, pcbnew_mod) -> int:
         except Exception as e:
             logger.debug("pcb_postprocess optional path failed: %s", e)
 
-        # Clamp the footprint bbox inside Edge.Cuts bbox (best-effort).
-        if edges_bb is not None:
+        # A declared hole is mechanical: on a declared outline it stays exactly where the
+        # design put it (shield / enclosure screws line up with it). On a shrink-wrapped
+        # outline, bring its pad (not its label text) inside the edge.
+        if fixed_outline_mm(board) is not None:
+            _warn_hole_off_board(fp, edges_bb, rec)
+        elif edges_bb is not None:
             try:
-                fbb = fp.GetBoundingBox()
+                fbb = _pads_bbox(fp) or fp.GetBoundingBox(False, False)
                 left = int(getattr(fbb, "GetLeft")())
                 top = int(getattr(fbb, "GetTop")())
                 right = int(getattr(fbb, "GetRight")())
@@ -685,8 +725,9 @@ def spread_footprints_no_overlap(
             overlap_x = min(ir, jr) - max(il, jl)
             overlap_y = min(ibot, jbot) - max(itop, jtop)
             
-            # Ensure move is at least 0.1mm if there is an overlap.
-            min_push_iu = int(pcbnew_mod.FromMM(0.1))
+            # Minimum push per move is the caller's step (--deoverlap-step-mm); it was
+            # previously hardcoded to 0.1 mm, so the flag had no effect.
+            min_push_iu = max(step_iu, 1)
             
             icx = (il + ir) // 2
             icy = (itop + ibot) // 2
@@ -803,6 +844,14 @@ def replace_rectangular_edge_cuts(pcb, pcbnew_mod, w_mm: float, h_mm: float) -> 
     return True
 
 
+def _is_mounting_hole_fp(fp) -> bool:
+    try:
+        name = str(fp.GetFPID().GetLibItemName())
+    except Exception:
+        return False
+    return name.startswith("MountingHole")
+
+
 def legalize_placed_footprints(
     pcb,
     pcbnew_mod,
@@ -817,8 +866,12 @@ def legalize_placed_footprints(
 
     Does not clamp to the current Edge.Cuts while overlapping, and does not
     grow a sparse outline to chase leftover nets. Returns a small stats dict.
+
+    When the design declared its outline (``Board(size_mm=...)``) parts are kept inside it
+    and off mounting holes; the outline only grows, with a warning, if they cannot fit.
     """
-    from openhac.compiler.legalize import legalize_aabbs, overlap_pairs
+    from openhac.compiler.global_place import fixed_outline_mm, placement_obstacles
+    from openhac.compiler.legalize import legalize_aabbs, legalize_aabbs_within, overlap_pairs
     from openhac.compiler.pcb_placement import _footprint_pack_bbox
 
     try:
@@ -845,19 +898,51 @@ def legalize_placed_footprints(
             continue
         if w < 0.05 or h < 0.05:
             continue
+        if _is_mounting_hole_fp(fp):
+            continue  # placed from its declared coordinates; an obstacle, not a part
         items.append((fp, left, top, max(w, 0.4), max(h, 0.4)))
 
     if len(items) < 2:
         return {"moved": 0, "width_mm": 0.0, "height_mm": 0.0, "overlaps": 0}
 
-    pos, bw, bh = legalize_aabbs(
-        [(id(fp), x, y, w, h) for fp, x, y, w, h in items],
-        gap=float(gap_mm),
-        margin=float(margin_mm),
-        rounds=int(rounds),
-    )
-    moved = 0
+    # Stable keys: the legalizer orders packing by key, and id() (a memory address) made the
+    # resulting board change from run to run.
+    keys: dict[int, str] = {}
+    for i, (fp, *_rest) in enumerate(items):
+        try:
+            ref = str(fp.GetReference())
+        except Exception:
+            ref = ""
+        keys[id(fp)] = ref if ref and ref not in keys.values() else f"{ref}#{i}"
     frozen = {str(r) for r in (frozen_refs or ()) if str(r)}
+    boxes_in = [(keys[id(fp)], x, y, w, h) for fp, x, y, w, h in items]
+    fixed = fixed_outline_mm(board) if board is not None else None
+    within = False
+    if fixed is not None:
+        fw, fh = fixed
+        edge = max(0.5, float(getattr(board, "bbox_padding_mm", 0.5) or 0.5))  # the fit gate's margin
+        # Pinned footprints (place_at, artwork overlay) do not move: obstacles like holes.
+        pinned = [(x, y, x + w, y + h) for fp, x, y, w, h in items if keys[id(fp)] in frozen]
+        pos, problems = legalize_aabbs_within(
+            [b for b in boxes_in if b[0] not in frozen], gap=float(gap_mm), bounds=(edge, edge, fw - edge, fh - edge),
+            obstacles=placement_obstacles(board) + pinned, rounds=int(rounds),
+        )
+        if problems == 0:
+            within, bw, bh = True, float(fw), float(fh)
+        else:
+            logger.warning(
+                "Declared outline %g x %g mm: parts do not fit (%d overlap/outside problem(s)); "
+                "growing the board to fit. Enlarge size_mm, use more layers, or smaller parts.",
+                fw, fh, problems,
+            )
+    if not within:
+        pos, bw, bh = legalize_aabbs(
+            boxes_in,
+            gap=float(gap_mm),
+            margin=float(margin_mm),
+            rounds=int(rounds),
+        )
+    moved = 0
     for fp, x0, y0, _w, _h in items:
         if frozen:
             try:
@@ -866,7 +951,7 @@ def legalize_placed_footprints(
                 ref = ""
             if ref in frozen:
                 continue
-        xy = pos.get(id(fp))
+        xy = pos.get(keys[id(fp)])
         if xy is None:
             continue
         nx, ny = xy
@@ -886,11 +971,51 @@ def legalize_placed_footprints(
                 continue
         moved += 1
 
-    after: dict[int, tuple[float, float, float, float]] = {}
+    after: dict[str, tuple[float, float, float, float]] = {}
     for fp, x0, y0, w, h in items:
-        xy = pos.get(id(fp), (x0, y0))
-        after[id(fp)] = (xy[0], xy[1], w, h)
+        xy = pos.get(keys[id(fp)], (x0, y0))
+        after[keys[id(fp)]] = (xy[0], xy[1], w, h)
     n_ovl = overlap_pairs(after, float(gap_mm))
+
+    # Fit gate uses pcbnew GetBoundingBox() (silk/fab), larger than pack courtyards.
+    # Shift so the envelope clears the fit margin, then grow Edge.Cuts to match.
+    # A declared outline that fits stays as declared.
+    try:
+        pad = max(0.5, float(margin_mm))
+        min_l = min_t = float("inf")
+        max_r = max_b = float("-inf")
+        for fp in fps:
+            try:
+                bb = fp.GetBoundingBox()
+                min_l = min(min_l, float(pcbnew_mod.ToMM(int(bb.GetLeft()))))
+                min_t = min(min_t, float(pcbnew_mod.ToMM(int(bb.GetTop()))))
+                max_r = max(max_r, float(pcbnew_mod.ToMM(int(bb.GetRight()))))
+                max_b = max(max_b, float(pcbnew_mod.ToMM(int(bb.GetBottom()))))
+            except Exception:
+                continue
+        if not within and max_r > float("-inf") and min_l < float("inf"):
+            dx = pad - min_l if min_l < pad else 0.0
+            dy = pad - min_t if min_t < pad else 0.0
+            if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                for fp in fps:
+                    try:
+                        p = fp.GetPosition()
+                        nx = int(p.x + pcbnew_mod.FromMM(dx))
+                        ny = int(p.y + pcbnew_mod.FromMM(dy))
+                        fp.SetPosition(type(p)(nx, ny) if not isinstance(p, tuple) else (nx, ny))
+                        moved += 1
+                    except Exception:
+                        try:
+                            fp.Move(_to_vec(pcbnew_mod, dx, dy))
+                            moved += 1
+                        except Exception:
+                            pass
+                max_r += dx
+                max_b += dy
+            bw = max(float(bw), max_r + pad)
+            bh = max(float(bh), max_b + pad)
+    except Exception as e:
+        logger.debug("legalize: GetBoundingBox outline expand skipped: %s", e)
 
     if board is not None:
         try:
@@ -899,10 +1024,11 @@ def legalize_placed_footprints(
             logger.debug("legalize: could not write board.size_mm: %s", e)
     outline_ok = replace_rectangular_edge_cuts(pcb, pcbnew_mod, bw, bh)
     logger.info(
-        "Footprint legalizer: moved %s, outline %.0fx%.0f mm (edge_cuts=%s), overlaps remaining=%s.",
+        "Footprint legalizer: moved %s, outline %gx%g mm%s (edge_cuts=%s), overlaps remaining=%s.",
         moved,
         bw,
         bh,
+        " (declared)" if within else "",
         "ok" if outline_ok else "skip",
         n_ovl,
     )

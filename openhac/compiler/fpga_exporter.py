@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from openhac.core.protocol import SignalDirection
-from openhac.ir.circuit_ir import CircuitIR, ComponentNode
+from openhac.ir.circuit_ir import CircuitIR
 
 logger = logging.getLogger("openhac.compiler.fpga_exporter")
 

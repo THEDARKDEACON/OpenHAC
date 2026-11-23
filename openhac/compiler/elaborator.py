@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional
 
 from openhac.circuit import get_default_circuit
 from openhac.core.base import Module
 from openhac.core.board import Board
 from openhac.core.circuit import Circuit
 from openhac.core.dnp import part_is_dnp
-from openhac.core.domains import DomainKind, ElectricalDomain, PowerDomain
+from openhac.core.exceptions import NetlistIntegrityError
+from openhac.core.refdes import is_virtual_part
+from openhac.core.domains import PowerDomain
 from openhac.core.protocol import SignalDirection
 from openhac.core.constraints import Constraint, evaluate_constraints
 from openhac.ir.circuit_ir import (
@@ -88,7 +90,7 @@ def elaborate(
     if circuit is None:
         circuit = get_default_circuit()
 
-    design_name = name or (board.name if board and hasattr(board, "name") else circuit.name)
+    design_name = name or (board.name if board and hasattr(board, "name") else getattr(circuit, "name", "circuit"))
     modules: Dict[str, ModuleNode] = {}
     components: Dict[str, ComponentNode] = {}
     nets: Dict[str, NetNode] = {}
@@ -175,7 +177,7 @@ def elaborate(
         fq_path = part_to_fq_path.get(id(part), refdes)
 
         pins: Dict[str, PinNode] = {}
-        part_pins = getattr(part, "get_pins", lambda: getattr(part, "pins", []))()
+        part_pins = getattr(part, "get_pins", lambda: getattr(part, "pins", []))()  # noqa: B023 — closure is called within this iteration
         if isinstance(part_pins, dict):
             part_pins = list(part_pins.values())
 
@@ -198,8 +200,19 @@ def elaborate(
                 logic_level=getattr(pin, "logic_level", None),
                 voltage_rating=getattr(pin, "voltage_rating", None),
                 current_limit=getattr(pin, "current_limit", None),
+                pin_type=str(p_type or "passive").lower(),
             )
 
+        if not refdes or refdes in ("?", "None"):
+            raise NetlistIntegrityError(
+                f"Part {fq_path or value!r} has no reference designator; it cannot be netlisted."
+            )
+        if refdes in components:
+            prev = components[refdes]
+            raise NetlistIntegrityError(
+                f"Duplicate reference designator {refdes!r}: {prev.value!r} ({prev.fq_path}) and "
+                f"{value!r} ({fq_path}). Keying the netlist by refdes would silently drop one part."
+            )
         components[refdes] = ComponentNode(
             fq_path=fq_path,
             refdes=refdes,
@@ -210,6 +223,7 @@ def elaborate(
             pins=pins,
             attributes=fields,
             dnp=dnp,
+            virtual=is_virtual_part(part),
         )
 
     # 3. Elaborate Nets into NetNodes
@@ -241,6 +255,19 @@ def elaborate(
                 p_ref = getattr(part, "refdes", getattr(part, "ref", "?"))
                 p_num = getattr(pin, "number", getattr(pin, "num", "?"))
                 connected_pins.append(f"{p_ref}.{p_num}")
+
+        if net_name in nets:
+            # Two distinct Net objects with one name: KiCad would merge them by name and
+            # short two nodes the design keeps separate.
+            other_pins = set(nets[net_name].connected_pin_paths)
+            if connected_pins and other_pins:
+                raise NetlistIntegrityError(
+                    f"Two distinct nets are both named {net_name!r} "
+                    f"({sorted(other_pins)[:3]} vs {sorted(connected_pins)[:3]}); "
+                    "KiCad would merge them. Rename one or connect them explicitly."
+                )
+            if not connected_pins:
+                continue
 
         # Classify power and ground
         net_name_lower = net_name.lower()

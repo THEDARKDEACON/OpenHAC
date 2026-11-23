@@ -56,8 +56,21 @@ PROFILES: dict[str, BoardProfile] = {
     ),
     "safety_power": BoardProfile(
         name="safety_power",
-        notes="Safety/isolation-aware power boards (creepage/clearance gates are profile-driven).",
-        default_quality_gates={"min_track_count": 5},
+        notes="Safety/isolation-aware power boards (HV-001/002 creepage/clearance gates enforced).",
+        default_quality_gates={
+            "min_track_count": 5,
+            "require_hv_declarations": True,
+            "require_power_net_currents": True,
+        },
+    ),
+    "industrial": BoardProfile(
+        name="industrial",
+        notes="Industrial ambient (Ta=85°C) with thermal derating defaults.",
+        default_quality_gates={
+            "min_track_count": 3,
+            "ambient_c": 85.0,
+            "require_cap_voltage_derating": True,
+        },
     ),
 }
 

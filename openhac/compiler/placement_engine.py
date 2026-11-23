@@ -429,6 +429,38 @@ def _component_pack(
             px, py = pos[id(p)]
             pw, ph = _wh(p)
             cost += wgt * (abs(cx - (px + pw / 2.0)) + abs(cy - (py + ph / 2.0)))
+        # THM-005: soft repulsion between heat sources (OpenHaC_Power_W / P_diss).
+        try:
+            from openhac.compiler.thermal import thermal_keepaway_mm
+
+            def _pdiss(m) -> float:
+                for comp in getattr(m, "components", []) or []:
+                    part = getattr(comp, "part", None) or comp
+                    fields = getattr(part, "fields", None) or {}
+                    for key in ("OpenHaC_Power_W", "P_diss", "power_w"):
+                        if fields.get(key) is not None:
+                            try:
+                                return float(fields[key])
+                            except (TypeError, ValueError):
+                                pass
+                return 0.0
+
+            p_self = _pdiss(mod)
+            if p_self > 0:
+                for p in order:
+                    if p is mod or id(p) not in pos:
+                        continue
+                    p_other = _pdiss(p)
+                    if p_other <= 0:
+                        continue
+                    px, py = pos[id(p)]
+                    pw, ph = _wh(p)
+                    dist = abs(cx - (px + pw / 2.0)) + abs(cy - (py + ph / 2.0))
+                    need = thermal_keepaway_mm(max(p_self, p_other))
+                    if dist < need:
+                        cost += (need - dist) * 50.0
+        except Exception:
+            pass
         return cost
 
     for mod in order[1:]:
@@ -550,28 +582,57 @@ def apply_affinity_floorplan(board) -> bool:
         if not pos:
             return False
     margin = _edge_margin_mm()
-    by_id = {id(m): m for m in order}
+    by_id = {id(m): m for m in mods}
     for key, (x, y) in pos.items():
         m = by_id.get(key)
         if m is None:
             continue
         m.placed_x = float(x) + margin
         m.placed_y = float(y) + margin
+    # Any module missing from the packer still needs a finite origin (retry / partial graphs).
+    cursor_x = margin
+    for m in mods:
+        if getattr(m, "placed_x", None) is not None and getattr(m, "placed_y", None) is not None:
+            continue
+        mw, mh = _wh(m)
+        m.placed_x = float(cursor_x)
+        m.placed_y = float(margin)
+        cursor_x += mw + gap
 
     for a, b, g in _distance_min_rules(board, mods):
         _push_apart(a, b, max(g, gap))
     _deoverlap_modules(mods, gap, rounds=80)
 
-    max_r = max(float(m.placed_x) + float(m.width) for m in mods)
-    max_b = max(float(m.placed_y) + float(m.height) for m in mods)
+    max_r = max(float(m.placed_x or 0) + _wh(m)[0] for m in mods)
+    max_b = max(float(m.placed_y or 0) + _wh(m)[1] for m in mods)
     w = float(math.ceil(max_r + margin))
     h = float(math.ceil(max_b + margin))
     old = getattr(board, "size_mm", (w, h))
     try:
-        ow, oh = float(old[0]), float(old[1])
+        ow, oh = float(old[0] or 0), float(old[1] or 0)
     except Exception:
         ow, oh = w, h
-    board.size_mm = (w, h)
+    # PRO-030: keep a larger declared outline when edge snaps need room; otherwise shrink-wrap.
+    edge_intents = _collect_edge_intents(board, mods)
+    if edge_intents and ow >= w and oh >= h:
+        board.size_mm = (ow, oh)
+    else:
+        board.size_mm = (w, h)
+
+    _apply_edge_snaps(board, mods, margin)
+    _push_out_of_keepouts(board, mods, gap)
+    _deoverlap_modules(mods, gap, rounds=40)
+
+    # Grow outline again if edge/keepout moves pushed past the board.
+    max_r = max(float(m.placed_x or 0) + _wh(m)[0] for m in mods)
+    max_b = max(float(m.placed_y or 0) + _wh(m)[1] for m in mods)
+    bw, bh = float(board.size_mm[0] or 0), float(board.size_mm[1] or 0)
+    board.size_mm = (
+        float(math.ceil(max(bw, max_r + margin))),
+        float(math.ceil(max(bh, max_b + margin))),
+    )
+    w, h = board.size_mm
+
     mode = _pack_enabled()
     logger.info(
         "Affinity floorplan (%s): %s modules, pack %.0fx%.0f mm (was %.0fx%.0f), gap %.1f mm.",
@@ -585,14 +646,157 @@ def apply_affinity_floorplan(board) -> bool:
     )
     for m in order:
         deg = weighted_degree(m, mods, netsets)
+        mw, mh = _wh(m)
         logger.info(
             "  - %s: (%.1f, %.1f) [w:%.1f, h:%.1f] degree=%s nets=%s",
             getattr(m, "name", "?"),
-            float(m.placed_x),
-            float(m.placed_y),
-            float(m.width),
-            float(m.height),
+            float(m.placed_x or 0),
+            float(m.placed_y or 0),
+            mw,
+            mh,
             deg,
             ",".join(sorted(netsets.get(id(m), set()))[:8]) or "-",
         )
     return True
+
+
+_EDGE_CONNECTOR_RE = re.compile(
+    r"(conn|connector|xt60|usb|header|jtag|uart|rj45|ethernet|antenna)",
+    re.IGNORECASE,
+)
+
+
+def _is_cluster_satellite(mod) -> bool:
+    return bool(
+        getattr(mod, "_z3_skip", False)
+        or getattr(mod, "_cluster_parent", None) is not None
+        or getattr(mod, "_placement_anchor", None) is not None
+    )
+
+
+def _collect_edge_intents(board, mods: list[Any]) -> list[tuple[Any, str]]:
+    """PRO-030: explicit ``constrain_edge`` plus connector / io heuristic.
+
+    Cluster satellites (UsbCcStraps, *LocalCaps, …) are skipped — pinning them
+    to the outline fights the parent room and can UNSAT Z3 after an affinity miss.
+    """
+    zids = {id(m) for m in mods}
+    out: list[tuple[Any, str]] = []
+    seen: set[int] = set()
+    for c in list(getattr(board, "constraints", None) or []):
+        if not isinstance(c, dict) or c.get("type") != "edge":
+            continue
+        args = c.get("args") or ()
+        if len(args) < 2:
+            continue
+        mod, edge = args[0], str(args[1]).strip().upper()
+        if mod is None or id(mod) in seen:
+            continue
+        if edge not in ("TOP", "BOTTOM", "LEFT", "RIGHT"):
+            continue
+        if _is_cluster_satellite(mod):
+            continue
+        # Only snap modules that participate in this floorplan pass.
+        if zids and id(mod) not in zids:
+            continue
+        out.append((mod, edge))
+        seen.add(id(mod))
+    for m in mods:
+        if id(m) in seen or _is_cluster_satellite(m):
+            continue
+        flow = str(getattr(m, "schematic_flow", "") or "").strip().lower()
+        name = str(getattr(m, "name", "") or "")
+        if flow in ("io", "connector", "edge") or _EDGE_CONNECTOR_RE.search(name):
+            out.append((m, "TOP"))
+            seen.add(id(m))
+    return out
+
+
+def _apply_edge_snaps(board, mods: list[Any], margin: float) -> int:
+    """Snap edge-intent modules to the board outline (PRO-030)."""
+    try:
+        bw = float(board.size_mm[0])
+        bh = float(board.size_mm[1])
+    except Exception:
+        return 0
+    n = 0
+    for mod, edge in _collect_edge_intents(board, mods):
+        w = float(getattr(mod, "width", 0) or 0)
+        h = float(getattr(mod, "height", 0) or 0)
+        x = float(getattr(mod, "placed_x", 0) or 0)
+        y = float(getattr(mod, "placed_y", 0) or 0)
+        if edge == "TOP":
+            mod.placed_y = margin
+        elif edge == "BOTTOM":
+            mod.placed_y = max(margin, bh - h - margin)
+        elif edge == "LEFT":
+            mod.placed_x = margin
+        elif edge == "RIGHT":
+            mod.placed_x = max(margin, bw - w - margin)
+        # Keep the free axis within the board.
+        mod.placed_x = min(max(float(mod.placed_x), margin), max(margin, bw - w - margin))
+        mod.placed_y = min(max(float(mod.placed_y), margin), max(margin, bh - h - margin))
+        if abs(float(mod.placed_x) - x) > 1e-6 or abs(float(mod.placed_y) - y) > 1e-6:
+            n += 1
+    if n:
+        logger.info("PRO-030: snapped %s module(s) to board edge(s).", n)
+    return n
+
+
+def _keepout_rects(board) -> list[tuple[float, float, float, float]]:
+    rects: list[tuple[float, float, float, float]] = []
+    for rec in list(getattr(board, "_keepout_rect_intents", None) or []):
+        if not isinstance(rec, dict):
+            continue
+        try:
+            x0 = float(rec.get("x_mm", 0))
+            y0 = float(rec.get("y_mm", 0))
+            w = float(rec.get("w_mm", 0))
+            h = float(rec.get("h_mm", 0))
+        except Exception:
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        rects.append((x0, y0, x0 + w, y0 + h))
+    return rects
+
+
+def _aabb_intersects(ax, ay, aw, ah, kx0, ky0, kx1, ky1) -> bool:
+    return not (ax + aw <= kx0 or kx1 <= ax or ay + ah <= ky0 or ky1 <= ay)
+
+
+def _push_out_of_keepouts(board, mods: list[Any], gap: float) -> int:
+    """PRO-031: push module AABBs out of declared keepout rectangles."""
+    rects = _keepout_rects(board)
+    if not rects:
+        return 0
+    moved = 0
+    for _ in range(24):
+        changed = False
+        for m in mods:
+            ax, ay, aw, ah = _aabb(m)
+            for kx0, ky0, kx1, ky1 in rects:
+                if not _aabb_intersects(ax, ay, aw, ah, kx0, ky0, kx1, ky1):
+                    continue
+                # Push to the nearest side (smallest move).
+                left = abs(ax + aw - kx0)
+                right = abs(kx1 - ax)
+                up = abs(ay + ah - ky0)
+                down = abs(ky1 - ay)
+                best = min(left, right, up, down)
+                if best == left:
+                    m.placed_x = kx0 - aw - gap
+                elif best == right:
+                    m.placed_x = kx1 + gap
+                elif best == up:
+                    m.placed_y = ky0 - ah - gap
+                else:
+                    m.placed_y = ky1 + gap
+                ax, ay, aw, ah = _aabb(m)
+                changed = True
+                moved += 1
+        if not changed:
+            break
+    if moved:
+        logger.info("PRO-031: keepout obstacle push applied (%s move(s)).", moved)
+    return moved

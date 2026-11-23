@@ -15,7 +15,6 @@ from openhac.core.exceptions import (
     ERCDriverContentionError,
     ERCFloatingInputError,
     ERCDomainMismatchError,
-    ERCMissingTerminationError,
     ERCUnconnectedPinError,
 )
 
@@ -50,8 +49,16 @@ def _net_requires_power_flag(board, net) -> bool:
     nm = str(getattr(net, "name", "") or "")
     if nm == "__NOCONNECT":
         return False
-    net_name_lower = nm.lower()
-    return any(net_name_lower.startswith(prefix) for prefix in _power_prefixes_for_board(board))
+    from openhac.util.net_names import is_rail_name
+
+    # Declared prefixes match by prefix (the user said so); the defaults match whole rail
+    # names only: "vin" as a prefix also caught VIN_HALF, a divider node, and the injected
+    # PWR_FLAG part then turned that net into a dangling hierarchical sheet pin.
+    extra = tuple(str(x).lower() for x in (getattr(board, "power_net_prefixes", ()) or ()))
+    lower = nm.lower()
+    if any(lower.startswith(prefix) for prefix in extra):
+        return True
+    return is_rail_name(nm.upper()) or lower in ("gnd", "agnd", "dgnd", "pgnd", "vss") or lower.endswith("_gnd")
 
 
 def ensure_power_flags(board) -> None:
@@ -387,21 +394,25 @@ def _count_test_points_on_net_ci(board, name_lower: str) -> int:
 
 
 def _load_fab_profile_data(name: str) -> dict:
-    """Load ``{name}.json`` from the ``openhac.fab_profiles`` package (MFG-004)."""
+    """Fab capabilities: bundled ``openhac.fab_profiles/{name}.json`` or a path to your own JSON.
+
+    An unknown profile is an error: falling back to defaults meant DRC silently checked
+    against generic rules while the design asked for a specific fab's.
+    """
     if not name:
         return {}
-    try:
-        from importlib.resources import files
+    from importlib.resources import files
 
-        root = files("openhac.fab_profiles")
-        path = root / f"{name}.json"
-        if not path.is_file():
-            logger.warning("Fab profile %r not found under openhac.fab_profiles.", name)
-            return {}
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception as e:
-        logger.warning("Could not load fab profile %r: %s", name, e)
-        return {}
+    candidate = __import__("pathlib").Path(str(name))
+    if candidate.suffix == ".json" and candidate.is_file():
+        return json.loads(candidate.read_text(encoding="utf-8"))
+    path = files("openhac.fab_profiles") / f"{name}.json"
+    if not path.is_file():
+        bundled = sorted(p.name[:-5] for p in files("openhac.fab_profiles").iterdir() if p.name.endswith(".json"))
+        raise OpenHaCError(
+            f"Unknown fab profile {name!r}. Bundled: {', '.join(bundled)}; or pass a path to your fab's JSON."
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _effective_drc_defaults(board) -> dict:
@@ -805,16 +816,18 @@ def _run_erc_plugin_hooks(board) -> None:
         raise ERCPluginError("ERC plugin violations:\n" + "\n".join(messages))
 
 
-def run_erc(board):
-    """OpenHaC ERC on the SKiDL graph (pre-check). For KiCad library ERC, use ``kicad-cli sch erc`` (see ``--kicad-erc``)."""
+def run_erc(board, cir=None):
+    """OpenHaC ERC pre-check. Connectivity rules run on the elaborated IR (*cir* when the
+    compile pipeline already built it). For KiCad library ERC use ``kicad-cli sch erc``."""
     logger.info("Running Electrical Rule Check (ERC)...")
 
     # Net-level checks (floating nets, unconnected pins, missing power flags)
     _check_net_level(board)
 
-    # Pin compatibility checks (Shorts, contention, domain mismatch)
-    _check_pin_type_compatibility(board)
-    _check_voltage_safety(board)
+    # Pin compatibility checks (shorts, contention, domain mismatch) on the IR
+    ir = _erc_ir(board, cir)
+    _check_pin_type_compatibility(board, ir)
+    _check_voltage_safety(board, ir)
 
     _run_erc_plugin_hooks(board)
 
@@ -825,141 +838,40 @@ def run_erc(board):
     _run_power_tree(board)
 
 
-def _check_pin_type_compatibility(board) -> None:
-    """Advanced ERC: Verify that connected pins have compatible types (SIG-007, PWR-003)."""
-    try:
-        from openhac.circuit import get_default_circuit
-        circuit = get_default_circuit()
-    except Exception:
-        return
+def _erc_ir(board, cir=None):
+    """The IR that ERC checks: *cir* when the pipeline already elaborated it."""
+    if cir is not None:
+        return cir
+    from openhac.compiler.elaborator import elaborate
 
-    violations = []
-    driver_violations = []
-    for net in circuit.nets:
-        if _net_is_no_connect_rail(net, circuit):
-            continue
-        
-        pins = list(net.get_pins()) if hasattr(net, "get_pins") else []
-        if not pins:
-            continue
-
-        drivers = []
-        power_sources = []
-        grounds = []
-        loads = []
-
-        for p in pins:
-            part = getattr(p, "part", None)
-            if part is not None and str(getattr(part, "name", "")).upper() == "PWR_FLAG":
-                continue
-            ptype = str(getattr(p, "pin_type", "passive")).lower()
-            pname = str(getattr(p, "name", "")).upper()
-            
-            # Semantic refinement of 'power' type
-            if ptype == "power":
-                if any(x in pname for x in ["GND", "VSS", "GROUND", "VREFN", "COM"]):
-                    ptype = "ground"
-                elif any(x in pname for x in ["OUT", "VCC", "VDD", "3V3", "5V", "12V", "VIN", "VBUS", "BATT"]):
-                    # If it has 'OUT', it is definitely a source. 
-                    # If it's a known rail name on a module/IC, we treat it as power_in by default
-                    # unless it's a known source (LDO/Buck).
-                    if "OUT" in pname:
-                        ptype = "power_out"
-                    else:
-                        ptype = "power_in"
-            
-            if ptype in ("output", "power_out"):
-                drivers.append(p)
-            if ptype == "power_out":
-                power_sources.append(p)
-            if ptype == "ground":
-                grounds.append(p)
-            if ptype in ("input", "power_in"):
-                loads.append(p)
-
-        # Rule: Conflict (Multiple drivers)
-        if len(drivers) > 1:
-            # Allow multiple power sources only if user explicitly allowed it
-            if len(power_sources) > 1:
-                logger.warning(f"Multiple power sources detected on net '{net.name}': {drivers}")
-            else:
-                msg = f"ERC-001: Driver contention on net '{net.name}': Multiple output pins detected {drivers}"
-                violations.append(msg)
-                driver_violations.append(msg)
-
-        # Rule: Critical Short (Power vs Ground)
-        if power_sources and grounds:
-            violations.append(f"CRITICAL SHORT on net '{net.name}': Power source {power_sources} connected to Ground {grounds}!")
-
-    if driver_violations:
-        raise ERCDriverContentionError("ERC-001 Driver Contention Violations:\n" + "\n".join(driver_violations))
-    if violations:
-        raise OpenHaCError("ERC Pin Compatibility Violations:\n" + "\n".join(violations))
+    return elaborate(board=board)
 
 
-def _check_voltage_safety(board) -> None:
-    """Verify that pin voltage ratings are compatible with the net's nominal voltage (PWR-004)."""
-    try:
-        from openhac.circuit import get_default_circuit
-        circuit = get_default_circuit()
-    except Exception:
-        return
+def _check_pin_type_compatibility(board, cir=None) -> None:
+    """ERC-001 on the elaborated IR: driver contention and power-source-on-ground shorts."""
+    from openhac.compiler.ir_erc import multiple_source_nets, pin_type_findings
 
-    # 1. Map net names to nominal voltages (from Board or inference)
-    raw_v = getattr(board, "declared_supply_voltages_v", {})
-    if raw_v is None:
-        raw_v = {}
-    net_voltages = {str(k).lower(): float(v) for k, v in raw_v.items()}
-    
-    # 2. Iterate nets and perform checks
-    violations = []
-    for net in circuit.nets:
-        net_name = net.name.lower()
-        nom_v = net_voltages.get(net_name)
-        
-        # Inferred voltage from power prefix (e.g. '3V3' -> 3.3V)
-        if nom_v is None:
-            import re
-            m = re.search(r"(\d+)[Vv](\d+)?", net_name)
-            if m:
-                v_str = m.group(1) + ("." + m.group(2) if m.group(2) else "")
-                try: nom_v = float(v_str)
-                except: pass
+    ir = _erc_ir(board, cir)
+    for net_name, sources in multiple_source_nets(ir):
+        logger.warning("Multiple power sources detected on net '%s': %s", net_name, sources)
+    findings = pin_type_findings(ir)
+    if findings.contention:
+        raise ERCDriverContentionError("ERC-001 Driver Contention Violations:\n" + "\n".join(findings.contention))
+    if findings.other:
+        raise OpenHaCError("ERC Pin Compatibility Violations:\n" + "\n".join(findings.other))
 
-        if nom_v is None:
-            continue
 
-        # Check every component on this net
-        for p in net.get_pins():
-            comp = getattr(p, "part", None)
-            if not comp: continue
-            
-            # Check pin-level domain or rating if set
-            pin_domain = getattr(p, "domain", None)
-            if pin_domain is not None and getattr(pin_domain, "nominal_voltage", None) is not None:
-                _, p_max = pin_domain.effective_voltage_range()
-                if p_max is not None and nom_v > (p_max + 0.3):
-                    violations.append(
-                        f"ERC-003: VOLTAGE MISMATCH on net '{net.name}': Net voltage {nom_v}V exceeds "
-                        f"pin {getattr(comp, 'refdes', '?')}.{p.name} domain max {p_max:.2f}V!"
-                    )
+def _check_voltage_safety(board, cir=None) -> None:
+    """ERC-003 on the elaborated IR: net voltage vs pin domain and catalog voltage rating.
 
-            # Use database rating if available
-            # Note: We access the component's internal data store
-            comp_data = getattr(comp, "_comp_data", {}) if hasattr(comp, "_comp_data") else {}
-            v_rating = comp_data.get("voltage_rating")
-            
-            if v_rating is not None:
-                try:
-                    v_max = float(v_rating)
-                    if nom_v > v_max:
-                        violations.append(
-                            f"ERC-003: VOLTAGE MISMATCH on net '{net.name}': Net voltage {nom_v}V exceeds "
-                            f"component {comp.refdes} ({comp.value}) rating of {v_max}V!"
-                        )
-                except (ValueError, TypeError):
-                    pass
-    
+    The catalog-rating half previously read ``_comp_data`` from the Part (it lives on the
+    Component wrapper), so it never fired; ratings now come from the ``Voltage_Rating``
+    field stamped from the catalog.
+    """
+    from openhac.compiler.ir_erc import voltage_safety_violations
+
+    declared = getattr(board, "declared_supply_voltages_v", None) or {}
+    violations = voltage_safety_violations(_erc_ir(board, cir), declared)
     if violations:
         from openhac.core.policy import is_fabrication_mode
 
@@ -967,17 +879,15 @@ def _check_voltage_safety(board) -> None:
             raise ERCDomainMismatchError("ERC-003 Voltage Domain Safety Violations:\n" + "\n".join(violations))
         for v in violations:
             logger.warning(f"ERC Warning: {v}")
-    elif net_voltages:
+    elif declared:
         logger.info("ERC Status: Voltage Safety Check Passed.")
 
 
 def calculate_ipc2152_trace_width(current_amps, temp_rise_c=10, copper_oz=1.0):
-    """Calculate minimum PCB trace width per IPC-2152 for external layers.
+    """Calculate minimum PCB trace width per IPC-2221 for external layers.
 
-    Uses the simplified IPC-2221/2152 formula:
-        A = (I / (k * ΔT^b))^(1/c)
-    where A is cross-sectional area in mil², and the standard constants for
-    external layers are k=0.048, b=0.44, c=0.725.
+    Thin wrapper around :func:`openhac.core.physics.ipc2221_width_mm` that
+    preserves the historical ValueError contract for non-positive inputs.
 
     Args:
         current_amps: Maximum continuous current through the trace (A).
@@ -995,22 +905,18 @@ def calculate_ipc2152_trace_width(current_amps, temp_rise_c=10, copper_oz=1.0):
     if temp_rise_c <= 0:
         raise ValueError(f"temp_rise_c must be positive, got {temp_rise_c}")
 
-    # IPC-2152 external layer constants
-    k = 0.048
-    b = 0.44
-    c = 0.725
+    from openhac.core.physics import ipc2221_width_mm
 
-    # Required cross-sectional area in mil²
-    area_mil2 = (current_amps / (k * (temp_rise_c ** b))) ** (1.0 / c)
-
-    # Copper thickness in mils (1 oz/ft² = 1.378 mil)
-    thickness_mil = copper_oz * 1.378
-
-    # Width in mils, then convert to mm (1 mil = 0.0254 mm)
-    width_mil = area_mil2 / thickness_mil
-    width_mm = width_mil * 0.0254
-
-    return round(width_mm, 4)
+    return round(
+        ipc2221_width_mm(
+            float(current_amps),
+            temp_rise_c=float(temp_rise_c),
+            thickness_oz=float(copper_oz),
+            layer="external",
+            min_width_mm=0.0,
+        ),
+        4,
+    )
 
 
 # Default DRC rule limits (mm)
@@ -1032,14 +938,15 @@ def _check_power_net_current_annotations(board) -> list[str]:
         "on",
         "force",
     )
-    require = bool(gates.get("require_power_net_currents", False)) or env_req
-    warn_only = not require
-    # Always evaluate under fabrication; warn by default, fail when required.
+    # Always evaluate under fabrication; fail by default there unless gate opts out.
     try:
         goal = str(getattr(board, "compile_goal", "") or getattr(board, "effective_compile_goal", lambda: "")() or "")
     except Exception:
         goal = str(getattr(board, "compile_goal", "") or "")
-    if goal != "fabrication" and not require:
+    is_fab = goal == "fabrication"
+    require = bool(gates.get("require_power_net_currents", is_fab)) or env_req
+    warn_only = not require
+    if not is_fab and not require:
         return []
 
     from openhac.compiler.pcb_physics import collect_net_currents_a
@@ -1088,7 +995,7 @@ def _check_power_net_current_annotations(board) -> list[str]:
     if not missing:
         return []
     msg = (
-        "IPC-2152 standards: power net(s) lack current annotations "
+        "IPC-2221 / PWR-022: power net(s) lack current annotations "
         f"(use Board.set_net_current / Net.set_current): {', '.join(missing[:12])}"
         + ("…" if len(missing) > 12 else "")
     )
@@ -1098,125 +1005,73 @@ def _check_power_net_current_annotations(board) -> list[str]:
     return [msg]
 
 
-def _check_mcu_decoupling(board) -> list[str]:
-    """Check that MCU modules have adequate decoupling capacitors.
-    
-    Per ST/ARM guidelines: each power pin should have 100nF, plus bulk 4.7uF+.
+def _check_decoupling_and_crystals(board) -> list[str]:
+    """SIG-012 decoupling and crystal load caps, from the IR (pin types, symbols, designators).
+
+    Replaces name-based checks that looked for "mcu"/"stm32" in module names, "100n" in part
+    names, "8m"/"32k" for crystals, "ams1117" for LDOs and "spi" for series resistors.
+    Blocking under fabrication; warnings otherwise.
     """
-    v: list[str] = []
-    for mod in board._get_all_modules():
-        if "mcu" in mod.name.lower() or "stm32" in mod.name.lower():
-            caps_100nf = 0
-            caps_bulk = 0
-            for comp in mod.components:
-                name = str(getattr(comp, 'generic_name', '') or '').lower()
-                if '100nf' in name or '100n' in name:
-                    caps_100nf += 1
-                if '4u7' in name or '10u' in name:
-                    caps_bulk += 1
-            if caps_100nf < 2:
-                v.append(f"Module '{mod.name}' may have insufficient decoupling: {caps_100nf}x 100nF found, recommend 4+ per MCU guidelines.")
-            if caps_bulk < 1:
-                v.append(f"Module '{mod.name}' missing bulk decoupling capacitor (recommend 4.7uF+ for MCU VDD).")
-    return v
+    from openhac.compiler.ir_erc import crystals_without_load_caps, missing_decoupling
+    from openhac.core.policy import is_fabrication_mode
+
+    cir = _erc_ir(board)
+    findings = missing_decoupling(cir) + crystals_without_load_caps(cir)
+    if is_fabrication_mode(board=board):
+        return findings
+    for msg in findings:
+        logger.warning("%s", msg)
+    return []
 
 
-def _check_crystal_loading(board) -> list[str]:
-    """Check that crystal oscillators have loading capacitors.
-    
-    HSE (8MHz): typically 18pF loading
-    LSE (32.768kHz): typically 12pF loading
-    """
-    v: list[str] = []
-    for mod in board._get_all_modules():
-        xtal_caps = 0
-        has_8mhz = False
-        has_32k = False
-        for comp in mod.components:
-            name = str(getattr(comp, 'generic_name', '') or '').lower()
-            fp = str(getattr(getattr(comp, 'part', None), 'footprint', '') or '').lower()
-            if 'xtal' in name or 'crystal' in fp:
-                if '8m' in name or '8mhz' in name:
-                    has_8mhz = True
-                if '32' in name and ('k' in name or 'hz' in name):
-                    has_32k = True
-            if 'pf' in name or '18pf' in name or '12pf' in name or '20pf' in name:
-                xtal_caps += 1
-        if has_8mhz and xtal_caps < 2:
-            v.append(f"Module '{mod.name}' has 8MHz crystal but only {xtal_caps} loading capacitors (need 2).")
-        if has_32k and xtal_caps < 2:
-            v.append(f"Module '{mod.name}' has 32.768kHz crystal but insufficient loading capacitors.")
-    return v
+def check_routed_ampacity(pcb, board) -> list[str]:
+    """PWR-025: compare routed track widths / via counts to IPC-2221 requirements."""
+    if pcb is None:
+        return []
+    out: list[str] = []
+    try:
+        from openhac.compiler.pcb_physics import collect_net_currents_a
+        from openhac.core.physics import ipc2221_width_mm, vias_required
 
-
-def _check_power_sequencing(board) -> list[str]:
-    """Check power sequencing: analog rails should come up before or with digital.
-    
-    Also check that 3.3V rail is ready before sensitive analog sensors powered.
-    """
-    v: list[str] = []
-    has_ldo = False
-    has_buck = False
-    has_analog_sensor = False
-    
-    for mod in board._get_all_modules():
-        for comp in mod.components:
-            name = str(getattr(comp, 'generic_name', '') or '').lower()
-            mpn = str(getattr(comp, 'mpn', '') or '').lower()
-            pnames = set()
+        currents = collect_net_currents_a(board)
+        if not currents:
+            return []
+        # Min track width per net (mm)
+        min_w: dict[str, float] = {}
+        via_n: dict[str, int] = {}
+        for track in pcb.GetTracks():
             try:
-                pins = getattr(comp, 'pins', {})
-                pnames = {str(k).upper() for k in (pins.keys() if isinstance(pins, dict) else [])}
+                name = str(track.GetNetname() or "")
+                if not name or name not in currents:
+                    continue
+                w = float(track.GetWidth()) * 1e-6  # IU nm → mm typical
+                if hasattr(track, "GetClassName") and "VIA" in str(track.GetClassName()).upper():
+                    via_n[name] = via_n.get(name, 0) + 1
+                else:
+                    min_w[name] = w if name not in min_w else min(min_w[name], w)
             except Exception:
-                pass
-            if (
-                'ldo' in name
-                or 'linear' in name
-                or 'ams1117' in name
-                or 'ldo' in mpn
-                or 'ams1117' in mpn
-                or ('VIN' in pnames and 'VOUT' in pnames)
-            ):
-                has_ldo = True
-            if 'buck' in name or 'buck' in mpn:
-                has_buck = True
-        # Check for analog sensors (IMU, baro, mag)
-        if any(x in mod.name.lower() for x in ['imu', 'baro', 'mag', 'sensor']):
-            has_analog_sensor = True
-    
-    # Check declared rail conversions
-    if getattr(board, "declared_rail_conversions", None):
-        has_ldo = True
-
-    # If we have both buck and LDO, the LDO should feed analog sensors
-    if has_buck and has_ldo and has_analog_sensor:
-        logger.info("Power architecture check: Buck -> LDO -> Analog sensors detected (good for noise isolation).")
-    elif has_analog_sensor and not has_ldo:
-        v.append("Analog sensors present without LDO for noise isolation. Consider adding dedicated analog 3.3V rail.")
-    
-    return v
-
-
-def _check_highspeed_signals(board) -> list[str]:
-    """Check for potential high-speed signal issues.
-    
-    - SPI > 10MHz should have series termination
-    - USB needs impedance control
-    """
-    v: list[str] = []
-    # Check for SPI interfaces without apparent series resistors
-    for mod in board._get_all_modules():
-        has_spi = False
-        has_series_r = False
-        for comp in mod.components:
-            name = str(getattr(comp, 'generic_name', '') or '').lower()
-            if 'spi' in name:
-                has_spi = True
-            if any(x in name for x in ['27r', '33r', '22r', 'series']):
-                has_series_r = True
-        if has_spi and not has_series_r:
-            logger.warning(f"Module '{mod.name}' has SPI interface. Consider 22-33Ω series resistors for signal integrity at high speeds.")
-    return v
+                continue
+        for name, amps in currents.items():
+            need = ipc2221_width_mm(amps)
+            got = min_w.get(name)
+            if got is not None and got + 1e-6 < need:
+                out.append(
+                    f"PWR-025: net {name} routed width {got:.3f} mm < required {need:.3f} mm for {amps:g} A"
+                )
+            need_v = vias_required(amps)
+            got_v = via_n.get(name, 0)
+            # Only flag if vias exist but are too few (unknown count ≠ fail).
+            if got_v > 0 and got_v < need_v:
+                out.append(
+                    f"PWR-023: net {name} has {got_v} via(s); needs ≥ {need_v} for {amps:g} A"
+                )
+            # Record requirements for design report
+            reqs = getattr(board, "_net_via_requirements", None) or {}
+            reqs[name] = need_v
+            board._net_via_requirements = reqs  # type: ignore[attr-defined]
+    except Exception as e:
+        logger.debug("check_routed_ampacity skipped: %s", e)
+    return out
 
 
 def run_drc(board):
@@ -1225,7 +1080,7 @@ def run_drc(board):
     Checks:
       1. Board dimensions must be positive.
       2. Placed modules must fit within board boundaries.
-      3. Power traces must meet IPC-2152 minimum width for current draw.
+      3. Power traces must meet IPC-2221 minimum width for current draw.
       4. Optional: ``Board.min_test_points`` (REL-003) requires a minimum count of
          heuristic test-point components.
       5. Optional: ``Board.test_point_min_count_by_net`` (REL-003) requires at least *N*
@@ -1236,6 +1091,16 @@ def run_drc(board):
     """
     logger.info("Running Design Rule Check (DRC)...")
     violations = []
+
+    # THM-006: under fabrication / production, default-enable cap voltage derating.
+    qg = getattr(board, "quality_gates", None) or {}
+    goal = str(getattr(board, "compile_goal", "") or qg.get("compile_goal") or "")
+    if (
+        goal == "fabrication"
+        or qg.get("require_cap_voltage_derating")
+    ):
+        if getattr(board, "require_cap_voltage_derating_ratio", None) is None:
+            board.require_cap_voltage_derating_ratio = 0.5
 
     w, h = board.size_mm
     if w <= 0 or h <= 0:
@@ -1264,7 +1129,7 @@ def run_drc(board):
                     f"y={mod.placed_y} + h={mod.height} > {h}mm"
                 )
 
-    # Power trace width: IPC-2152 required width vs design minimum (PCB-006 + MFG-004 fab profile)
+    # Power trace width: IPC-2221 required width vs design minimum (PCB-006 + MFG-004 fab profile)
     merged = _effective_drc_defaults(board)
     raw_board_min = getattr(board, "min_trace_width_mm", None)
     if raw_board_min is not None:
@@ -1280,12 +1145,12 @@ def run_drc(board):
             ipc_mm = calculate_ipc2152_trace_width(draw_ma / 1000.0)
             if ipc_mm > design_min_mm + ipc_epsilon:
                 violations.append(
-                    f"Module '{mod.name}' draw {draw_ma}mA → IPC-2152 external-layer width "
+                    f"Module '{mod.name}' draw {draw_ma}mA → IPC-2221 external-layer width "
                     f"≥{ipc_mm}mm exceeds design min trace {design_min_mm}mm "
                     f"(increase design min / netclass or lower stated draw)."
                 )
             logger.info(
-                f"  DRC: Module '{mod.name}' draws {draw_ma}mA → IPC-2152 width {ipc_mm}mm "
+                f"  DRC: Module '{mod.name}' draws {draw_ma}mA → IPC-2221 width {ipc_mm}mm "
                 f"(vs design min trace {design_min_mm}mm)"
             )
 
@@ -1547,10 +1412,7 @@ def run_drc(board):
         )
 
     # EE-Grade Design Rule Checks
-    violations.extend(_check_mcu_decoupling(board))
-    violations.extend(_check_crystal_loading(board))
-    violations.extend(_check_power_sequencing(board))
-    violations.extend(_check_highspeed_signals(board))
+    violations.extend(_check_decoupling_and_crystals(board))
     violations.extend(_check_power_net_current_annotations(board))
 
     # ABC-026…050 advanced board policy (fabrication)
@@ -1572,6 +1434,14 @@ def run_drc(board):
             violations.extend(check_rf_fab_gate(board))
     except Exception as e:
         logger.debug("ABC policy checks skipped: %s", e)
+
+    # PRO-041: footprint confidence (opt-in via quality_gates / env)
+    try:
+        from openhac.compiler.advanced_board_policy import check_footprint_confidence_fab_gate
+
+        violations.extend(check_footprint_confidence_fab_gate(board))
+    except Exception as e:
+        logger.debug("PRO-041 footprint confidence gate skipped: %s", e)
 
     ms_issue = _mixed_signal_ground_merge_issue(board)
     if ms_issue:

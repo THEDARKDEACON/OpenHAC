@@ -56,6 +56,88 @@ def _which_kicad_cli() -> str | None:
     return shutil.which("kicad-cli")
 
 
+def _kicad_cli_has_export_subcommand(kicad_cli: str, subcommand: str) -> bool | None:
+    """Return True/False when help text is conclusive; None if help could not be probed."""
+    try:
+        r = subprocess.run(
+            [kicad_cli, "pcb", "export", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:
+        return None
+    text = f"{r.stdout or ''}\n{r.stderr or ''}".lower()
+    if not text.strip():
+        return None
+    return subcommand.lower() in text
+
+
+def _try_optional_pcb_export(
+    kicad_cli: str,
+    pcb: Path,
+    out: Path,
+    subcommand: str,
+    dest: Path,
+    extra: list[str] | None = None,
+) -> Path | None:
+    """Best-effort ``kicad-cli pcb export <subcommand>`` (FAB-064).
+
+    Missing subcommands are logged and skipped — never a hard failure.
+    """
+    has = _kicad_cli_has_export_subcommand(kicad_cli, subcommand)
+    if has is False:
+        logger.info(
+            "FAB-064: skipping kicad-cli pcb export %s (subcommand not available)",
+            subcommand,
+        )
+        return None
+    cmd = [
+        kicad_cli,
+        "pcb",
+        "export",
+        subcommand,
+        "-o",
+        str(dest),
+        *(extra or []),
+        str(pcb),
+    ]
+    logger.info("Running kicad-cli pcb export %s → %s", subcommand, dest)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except Exception as e:
+        logger.info("FAB-064: skipping pcb export %s (%s)", subcommand, e)
+        return None
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or "").strip()
+        # Unknown/unsupported subcommand → soft skip.
+        low = detail.lower()
+        if (
+            has is not True
+            and (
+                "unknown" in low
+                or "unrecognized" in low
+                or "invalid" in low
+                or "not found" in low
+                or "no such" in low
+            )
+        ):
+            logger.info(
+                "FAB-064: skipping kicad-cli pcb export %s (unsupported): %s",
+                subcommand,
+                detail.splitlines()[0] if detail else f"exit {r.returncode}",
+            )
+            return None
+        logger.warning(
+            "FAB-064: kicad-cli pcb export %s failed (exit %s); continuing without it.\n%s",
+            subcommand,
+            r.returncode,
+            detail,
+        )
+        return None
+    return dest
+
+
 def _export_pos_csv_side(kicad_cli: str, pcb: Path, side: str, dest: Path) -> None:
     cmd = [
         kicad_cli,
@@ -110,6 +192,7 @@ def export_fabrication_bundle(
     gerber_use_board_settings: bool = False,
     zip_path: str | os.PathLike[str] | None = None,
     assembler: str | None = None,
+    gerber_layers: list[str] | None = None,
 ) -> Path | None:
     """Export Gerbers, Excellon drill, and optionally CSV position files into *output_dir*.
 
@@ -120,6 +203,8 @@ def export_fabrication_bundle(
         include_ipc2581: If True, run ``ipc2581`` export (MFG-001 extension).
         gerber_use_board_settings: If True, pass ``--board-plot-params`` to ``gerbers``.
         zip_path: If set, write a zip archive of *output_dir* (after exports complete).
+        gerber_layers: Plot only these layers (e.g. copper, mask, silk, paste, Edge.Cuts) instead
+            of kicad-cli's default of every enabled layer (User_*, Margin, Fab, Courtyard ...).
 
     Returns:
         Path to the zip file if ``zip_path`` was set, else ``None``.
@@ -155,6 +240,14 @@ def export_fabrication_bundle(
     ]
     if gerber_use_board_settings:
         gerber_cmd.insert(-1, "--board-plot-params")
+    else:
+        if not gerber_layers:
+            # What a fab needs: copper, mask, silkscreen, paste, outline. kicad-cli's default
+            # also plots User_*, Margin, Fab, Courtyard and Adhesive, which fab tools may misread.
+            from openhac.compiler.fab_verify import board_geometry, gerber_layer_list
+
+            gerber_layers = gerber_layer_list(board_geometry(pcb))
+        gerber_cmd[-1:-1] = ["--layers", ",".join(gerber_layers)]
 
     drill_cmd = [
         kicad_cli,
@@ -196,18 +289,44 @@ def export_fabrication_bundle(
                 f"kicad-cli pcb export ipc2581 failed (exit {r.returncode}):\n{r.stderr or r.stdout}"
             )
 
+    # FAB-064: optional IPC-D-356 / ODB++ when the installed kicad-cli supports them.
+    _try_optional_pcb_export(kicad_cli, pcb, out, "ipcd356", out / f"{pcb.stem}.d356")
+    _try_optional_pcb_export(kicad_cli, pcb, out, "odb", out / f"{pcb.stem}-odb")
+
+    # FAB-067: fab/assembly PDF plots + notes page (best-effort).
+    pdf_dir = out / "drawings"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    # kicad-cli needs explicit layers for a PDF (it used to fail here on every board).
+    _try_optional_pcb_export(
+        kicad_cli, pcb, pdf_dir, "pdf", pdf_dir / f"{pcb.stem}-fab.pdf",
+        extra=["--layers", "F.Fab,B.Fab,Edge.Cuts", "--mode-single"],
+    )
+    notes = out / f"{pcb.stem}-fab-notes.md"
+    if not notes.is_file():
+        notes.write_text(
+            f"# Fab notes: {pcb.stem}\n\n"
+            "- Finish / stackup: see board stackup handoff JSON.\n"
+            "- Impedance table: see design-report Impedance section.\n"
+            "- IPC class: as declared on Board / fab profile.\n"
+            "- Gerber byte-identity is not guaranteed across kicad-cli versions "
+            "(FAB-069); zip timestamps are deterministic.\n",
+            encoding="utf-8",
+        )
+
     if include_pos:
         pos_front = out / f"{pcb.stem}-pos_front.csv"
         pos_back = out / f"{pcb.stem}-pos_back.csv"
         for side, dest in (("front", pos_front), ("back", pos_back)):
             _export_pos_csv_side(kicad_cli, pcb, side, dest)
 
-    asm = str(assembler or "").strip().lower()
-    if asm in ("jlc", "jlcpcb"):
-        from openhac.compiler.export_jlc import export_jlc_pack
+    if assembler:
+        # Any bundled or user assembler profile (an unknown name now fails instead of
+        # silently writing nothing).
+        from openhac.compiler.assembly_export import export_assembly_pack
 
         bom_sib = pcb.with_suffix(".csv")
-        export_jlc_pack(pcb if bom_sib.is_file() else bom_sib, out, strict=True, bom_csv=bom_sib if bom_sib.is_file() else None)
+        export_assembly_pack(pcb, out, assembler=str(assembler), strict=True,
+                             bom_csv=bom_sib if bom_sib.is_file() else None)
 
     zip_written: Path | None = None
     if zip_path is not None:

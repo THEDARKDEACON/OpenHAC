@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple
 
 from openhac.core.base import Component, Module
-from openhac.core.part import Part, Pin
 from openhac.core.net import Net
 
 # -------------------------------------------------------------------------
@@ -180,6 +179,35 @@ class DividerSolution:
     @property
     def r2_formatted(self) -> str:
         return format_resistance(self.r2)
+
+
+def solve_divider_from_values(
+    vin: float,
+    vout: float,
+    values: list[float],
+    *,
+    i_max: float = 1e-3,
+) -> DividerSolution | None:
+    """Best divider using only *values* (e.g. what the catalog stocks); None if none fit.
+
+    Same topology and current limit as :func:`solve_e_series_divider`.
+    """
+    if not 0 < vout < vin or not values:
+        return None
+    best = None
+    for r1 in values:
+        for r2 in values:
+            total = r1 + r2
+            if total <= 0 or vin / total > i_max:
+                continue
+            actual = vin * r2 / total
+            err = abs(actual - vout) / vout * 100.0
+            if best is None or err < best.error_pct:
+                best = DividerSolution(
+                    r1=r1, r2=r2, vin=vin, vout_target=vout, vout_actual=actual,
+                    error_pct=err, quiescent_current_a=vin / total, series="catalog",
+                )
+    return best
 
 
 def solve_e_series_divider(
@@ -421,7 +449,7 @@ class LCSolution:
     error_pct: float
     l_val: float
     c_val: float
-    characteristic_impedance_z0: float
+    filter_characteristic_impedance: float  # CTX-006: LC filter Z, not PCB impedance
     series_l: str
     series_c: str
 
@@ -468,7 +496,7 @@ def solve_lc_resonance(
             error_pct=err_pct,
             l_val=l_val,
             c_val=c_val,
-            characteristic_impedance_z0=z0,
+            filter_characteristic_impedance=z0,
             series_l=series_l.upper(),
             series_c=series_c.upper(),
         )
@@ -502,7 +530,7 @@ def solve_lc_resonance(
         error_pct=best_err,
         l_val=best_l,
         c_val=best_c,
-        characteristic_impedance_z0=z0,
+        filter_characteristic_impedance=z0,
         series_l=series_l.upper(),
         series_c=series_c.upper(),
     )

@@ -115,6 +115,22 @@ def write_compile_post_report(state) -> str | None:
     except Exception:
         pass
 
+    parity = dict(getattr(state, "pcb_parity", None) or {})
+    if parity:
+        lines.append("## PCB completeness")
+        lines.append(f"- **placed**: `{parity.get('placed')}` of `{parity.get('expected')}` netlist parts")
+        for ref in parity.get("missing") or []:
+            detail = (parity.get("missing_detail") or {}).get(ref, "")
+            lines.append(f"  - MISSING `{ref}` {detail}")
+        lines.append("")
+
+    suppressed = list(getattr(state, "suppressed_errors", None) or [])
+    lines.append("## Tolerated errors")
+    lines.append(f"- **count**: `{len(suppressed)}` (steps that failed but did not stop the compile)")
+    for msg in suppressed:
+        lines.append(f"  - {msg}")
+    lines.append("")
+
     lines.append("## Implicit pin creations")
     lines.append(
         f"- **count**: `{len(implicit_events)}` (these come from named-pin access when DB pinout is missing)"

@@ -134,12 +134,12 @@ def _kicad9_netclass_entry(
 
 
 def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
-    """Build IPC-2152 class dicts and net→class assignments from the OpenHaC board."""
+    """Build IPC-2221 class dicts and net→class assignments from the OpenHaC board."""
     from openhac.compiler.pcb_physics import (
-        _ipc2152_width_mm,
         _netclass_for_current,
         collect_net_currents_a,
     )
+    from openhac.core.physics import ipc2221_width_mm
 
     default_w = 0.25
     try:
@@ -149,13 +149,27 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
     except Exception:
         pass
 
+    # Vias come from the same sizing the PCB's net classes get (current + fab floor,
+    # pcb_physics): a fixed 0.8 / 0.4 mm here made the .kicad_dru demand vias the router was
+    # never offered, so every routed via on a power net failed DRC.
+    from openhac.compiler.pcb_physics import _via_geometry_mm_for_current, fab_via_floor
+
+    try:
+        floor = fab_via_floor(board)
+    except Exception:
+        floor = (0.3, 0.15)
+
+    def via_for(amps: float) -> tuple[float, float]:
+        return _via_geometry_mm_for_current(amps, floor)
+
+    d_via, d_drill = via_for(0.0)
     net_classes: dict[str, dict] = {
         "Default": _kicad9_netclass_entry(
             "Default",
             track_width=default_w,
             clearance=0.2,
-            via_diameter=0.8,
-            via_drill=0.4,
+            via_diameter=d_via,
+            via_drill=d_drill,
         )
     }
     assignments: dict[str, str] = {}
@@ -170,18 +184,18 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
 
     prio = 0
     for class_name, amps in sorted(class_max_a.items(), key=lambda kv: kv[0]):
-        width_mm = _ipc2152_width_mm(amps)
+        width_mm = ipc2221_width_mm(amps)
         net_classes[class_name] = _kicad9_netclass_entry(
             class_name,
             track_width=width_mm,
             clearance=max(0.2, width_mm * 0.5),
-            via_diameter=max(0.8, width_mm * 1.5),
-            via_drill=max(0.4, width_mm * 0.7),
+            via_diameter=via_for(amps)[0],
+            via_drill=via_for(amps)[1],
             priority=prio,
         )
         prio += 1
         logger.info(
-            "IPC-2152: class %s (bucket max %.3fA) → %.3fmm track width",
+            "IPC-2221: class %s (bucket max %.3fA) → %.3fmm track width",
             class_name,
             amps,
             round(width_mm, 3),
@@ -204,8 +218,8 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
                 cls,
                 track_width=0.2,
                 clearance=0.2,
-                via_diameter=0.8,
-                via_drill=0.4,
+                via_diameter=d_via,
+                via_drill=d_drill,
                 diff_pair_width=0.2,
                 diff_pair_gap=0.2,
                 priority=prio,
@@ -215,6 +229,41 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
             assignments[p] = cls
         if n:
             assignments[n] = cls
+
+    # Nets on fine-pitch parts: the widest track (and largest clearance) that can still leave
+    # those pads. A current class is capped the same way under a "<class>_FinePitch" name.
+    try:
+        from openhac.compiler.fine_pitch import fine_pitch_rules
+
+        fp = fine_pitch_rules(board, default_track=default_w, default_clearance=0.2)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Fine-pitch net classes skipped: %s", e)
+        fp = None
+    if fp is not None:
+        for net in sorted(fp.nets):
+            base = assignments.get(net)
+            src = net_classes[base] if base else net_classes["Default"]
+            name = f"{base}_FinePitch" if base else "FinePitch"
+            if name not in net_classes:
+                need = ipc2221_width_mm(class_max_a[base], min_width_mm=0.0) if base in class_max_a else 0.0
+                if need > fp.track_mm + 1e-9:
+                    logger.warning(
+                        "Fine pitch: class %s needs %.3f mm for %.2f A but its pads allow %.3f mm; "
+                        "capped (widen the track away from the part in KiCad if needed).",
+                        base, need, class_max_a[base], fp.track_mm,
+                    )
+                net_classes[name] = _kicad9_netclass_entry(
+                    name,
+                    track_width=min(src["track_width"], fp.track_mm),
+                    clearance=min(src["clearance"], fp.clearance_mm),
+                    via_diameter=src["via_diameter"],
+                    via_drill=src["via_drill"],
+                    diff_pair_width=min(src["diff_pair_width"], fp.track_mm),
+                    diff_pair_gap=src["diff_pair_gap"],
+                    priority=prio,
+                )
+                prio += 1
+            assignments[net] = name
     return net_classes, assignments
 
 
@@ -489,7 +538,7 @@ def generate_project_file(
     try:
         net_classes, net_class_assignments = _ipc_class_tables(board)
     except Exception as e:
-        logger.warning("Failed to calculate IPC-2152 NetClasses: %s", e)
+        logger.warning("Failed to calculate IPC-2221 NetClasses: %s", e)
         net_classes, net_class_assignments = _ipc_class_tables(None)
 
     existing: dict = {}

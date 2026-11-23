@@ -1,0 +1,74 @@
+{
+  "name": "generic",
+  "comment": "Assembler-neutral BOM keyed by manufacturer part number, plus a placement file. Copy this file and edit the columns / layer names / rotation offsets to match a specific assembler's template, then pass its path to --assembler.",
+  "bom": {
+    "group_by": [
+      "manufacturer",
+      "mpn",
+      "footprint",
+      "value"
+    ],
+    "columns": [
+      [
+        "Designator",
+        "designators"
+      ],
+      [
+        "Quantity",
+        "quantity"
+      ],
+      [
+        "Value",
+        "value"
+      ],
+      [
+        "Manufacturer",
+        "manufacturer"
+      ],
+      [
+        "MPN",
+        "mpn"
+      ],
+      [
+        "Footprint",
+        "footprint"
+      ],
+      [
+        "Supplier SKU",
+        "supplier_sku"
+      ]
+    ],
+    "required": [
+      "MPN"
+    ]
+  },
+  "cpl": {
+    "columns": [
+      [
+        "Designator",
+        "ref"
+      ],
+      [
+        "Mid X",
+        "x"
+      ],
+      [
+        "Mid Y",
+        "y"
+      ],
+      [
+        "Layer",
+        "layer"
+      ],
+      [
+        "Rotation",
+        "rotation"
+      ]
+    ],
+    "layers": {
+      "top": "Top",
+      "bottom": "Bottom"
+    }
+  },
+  "rotation_offsets_deg": {}
+}

@@ -393,15 +393,57 @@ def cmd_compile(args):
     Component.allow_risky_part_lookups = bool(getattr(args, "allow_risky_parts", False))
     Component.require_kicad_symbols = bool(getattr(args, "strict_kicad", False))
 
+    # FAB-060 / FAB-070: validate flag combinations before mutating process env.
+    from openhac.core.policy import is_fabrication_goal, normalize_compile_goal
+    from openhac.core.base import OpenHaCError
+
+    _cg_arg = getattr(args, "compile_goal", None)
+    if getattr(args, "production", False) and _cg_arg:
+        try:
+            _norm_cg = normalize_compile_goal(str(_cg_arg))
+        except ValueError as e:
+            raise OpenHaCError(f"FAB-060: invalid --compile-goal: {e}") from e
+        if not is_fabrication_goal(_norm_cg):
+            raise OpenHaCError(
+                "FAB-060: cannot combine --production with --compile-goal handoff "
+                f"(got {_cg_arg!r}). Omit --compile-goal or use fabrication."
+            )
+
+    _fab_run = bool(getattr(args, "production", False))
+    if not _fab_run and _cg_arg:
+        try:
+            _fab_run = is_fabrication_goal(normalize_compile_goal(str(_cg_arg)))
+        except ValueError:
+            _fab_run = False
+    if not _fab_run:
+        _fab_run = is_fabrication_goal((os.environ.get("OPENHAC_COMPILE_GOAL") or "").strip())
+    if (
+        _fab_run
+        and os.environ.get("OPENHAC_ALLOW_NETWORK", "").strip()
+        and not getattr(args, "allow_network", False)
+    ):
+        raise OpenHaCError(
+            "FAB-070: OPENHAC_ALLOW_NETWORK under fabrication/--production requires "
+            "the CLI --allow-network flag (break-glass is recorded on the manifest)."
+        )
+
+    _prev_allow_network = os.environ.get("OPENHAC_ALLOW_NETWORK")
+    if getattr(args, "allow_network", False):
+        # FAB-070: explicit CLI break-glass for network under fabrication.
+        os.environ["OPENHAC_ALLOW_NETWORK"] = "1"
+        os.environ.pop("OPENHAC_NO_NETWORK", None)
+
     if getattr(args, "production", False):
         # FAB-030: --production implies the full fabrication gate set.
         os.environ["OPENHAC_STRICT_KICAD"] = "1"
         os.environ["OPENHAC_STRICT_JIT"] = "1"
         os.environ["OPENHAC_REQUIRE_VERIFIED_PARTS"] = "1"
         os.environ["OPENHAC_STRICT_FOOTPRINT_PIN_PAD"] = "1"
-        if not getattr(args, "compile_goal", None):
-            os.environ["OPENHAC_COMPILE_GOAL"] = "fabrication"
-        if not os.environ.get("OPENHAC_ALLOW_NETWORK", "").strip():
+        os.environ["OPENHAC_COMPILE_GOAL"] = "fabrication"
+        if getattr(args, "allow_network", False):
+            os.environ["OPENHAC_ALLOW_NETWORK"] = "1"
+            os.environ.pop("OPENHAC_NO_NETWORK", None)
+        elif not os.environ.get("OPENHAC_ALLOW_NETWORK", "").strip():
             os.environ["OPENHAC_NO_NETWORK"] = "1"
         Component.require_kicad_symbols = True
         Component.strict_jit_lookups = True
@@ -422,10 +464,7 @@ def cmd_compile(args):
     elif getattr(args, "no_freerouting_gui", False):
         os.environ["OPENHAC_FREEROUTING_GUI"] = "0"
 
-    if getattr(args, "compile_goal", None):
-        os.environ["OPENHAC_COMPILE_GOAL"] = str(getattr(args, "compile_goal"))
-
-    if getattr(args, "compile_goal", None):
+    if getattr(args, "compile_goal", None) and not getattr(args, "production", False):
         os.environ["OPENHAC_COMPILE_GOAL"] = str(getattr(args, "compile_goal"))
 
     if getattr(args, "require_verified_parts", False):
@@ -558,6 +597,11 @@ def cmd_compile(args):
         else:
             export_schematic = not args.no_schematic
         kicad_erc = bool(getattr(args, "kicad_erc", False)) or schematic_signoff
+        # FAB-071: --production defaults KiCad schematic ERC on (needs .kicad_sch).
+        if getattr(args, "production", False) and not getattr(args, "no_schematic", False):
+            kicad_erc = True
+            if not export_schematic:
+                export_schematic = True
         if kicad_erc and not export_schematic:
             logger.error("--kicad-erc requires a schematic export (omit --no-schematic).")
             sys.exit(2)
@@ -587,6 +631,12 @@ def cmd_compile(args):
             board.strict_jit_lookups = True
         elif getattr(args, "strict_jit", False):
             board.strict_jit_lookups = True
+
+        # FAB-070: stamp CLI network break-glass for manifest / fab_audit.
+        try:
+            board._allow_network_cli = bool(getattr(args, "allow_network", False))
+        except Exception:
+            pass
 
         erc_fmt = "json" if getattr(args, "kicad_erc_json", False) else "report"
 
@@ -642,6 +692,7 @@ def cmd_compile(args):
             require_testpoints=bool(getattr(args, "require_testpoints", False)),
             variant=getattr(args, "variant", None),
             target_kicad=getattr(args, "target_kicad", None),
+            allow_incomplete_pcb=bool(getattr(args, "allow_incomplete_pcb", False)),
         )
         logger.info("Compilation complete.")
         try:
@@ -723,6 +774,10 @@ def cmd_compile(args):
             os.environ.pop("OPENHAC_NO_NETWORK", None)
         else:
             os.environ["OPENHAC_NO_NETWORK"] = _prev_no_network
+        if _prev_allow_network is None:
+            os.environ.pop("OPENHAC_ALLOW_NETWORK", None)
+        else:
+            os.environ["OPENHAC_ALLOW_NETWORK"] = _prev_allow_network
         if _prev_strict_fp_pad is None:
             os.environ.pop("OPENHAC_STRICT_FOOTPRINT_PIN_PAD", None)
         else:
@@ -1257,6 +1312,30 @@ def cmd_export_fab(args):
     logger.info("Fabrication export complete.")
 
 
+def cmd_export_check(args):
+    """Can this board be ordered? Fab files, fab profiles and assembler files, as a table."""
+    import json as _json
+    from pathlib import Path
+
+    from openhac.compiler.board_metrics import pcb_drc_metrics
+    from openhac.compiler.fab_verify import verify_board_outputs
+
+    unconnected = pcb_drc_metrics(args.pcb).get("unconnected")
+    report = verify_board_outputs(args.pcb, args.output, fab_profiles=args.fab or None,
+                                  assemblers=args.assembler or None, unconnected=unconnected)
+    rows = [("files", report["files"])] + [(f"fab {k}", v) for k, v in report["fab"].items()] \
+        + [(f"assembler {k}", v) for k, v in report["assembly"].items()]
+    for name, res in rows:
+        print(f"{res['status']:5s} {name}")
+        for issue in res["issues"]:
+            print(f"        - {issue}")
+    if args.json:
+        Path(args.json).write_text(_json.dumps(report, indent=2, default=str))
+    failed = [n for n, r in rows if r["status"] == "fail"]
+    if failed:
+        sys.exit(1)
+
+
 def cmd_export_jlc(args):
     """MFG-010: JLCPCB-shaped BOM + CPL. Does not invent LCSC SKUs."""
     from openhac.compiler.export_jlc import export_jlc_pack
@@ -1270,6 +1349,17 @@ def cmd_export_jlc(args):
     )
     for kind, path in written.items():
         logger.info("JLC %s → %s", kind, path)
+
+
+def cmd_export_assembler_pack(args):
+    """Assembler-profile BOM / CPL export (does not invent part numbers)."""
+    from openhac.compiler.assembly_export import export_assembly_pack
+
+    written = export_assembly_pack(
+        args.source, args.output, assembler=args.assembler, strict=bool(args.strict), bom_csv=args.bom
+    )
+    for kind, path in written.items():
+        logger.info("%s %s → %s", args.assembler, kind, path)
 
 
 def cmd_lock(args):
@@ -1448,6 +1538,10 @@ def main(argv=None):
 
     load_repo_dotenv(quiet=True)
     apply_kicad_env_aliases()
+    from openhac.core.env_registry import unknown_openhac_env
+
+    for name in unknown_openhac_env():
+        logger.warning("%s is set but OpenHaC does not read it (typo or removed option?)", name)
 
     parser = argparse.ArgumentParser(
         prog="openhac",
@@ -1536,6 +1630,14 @@ def main(argv=None):
         "--require-testpoints",
         action="store_true",
         help="TST-001: fail if Board.declare_testpoint nets are missing from the graph",
+    )
+    p_compile.add_argument(
+        "--allow-incomplete-pcb",
+        action="store_true",
+        help=(
+            "Handoff only: exit 0 even if the .kicad_pcb is missing parts that are in the netlist "
+            "(e.g. footprints not installed). The gap is still logged and recorded in the manifest."
+        ),
     )
     p_compile.add_argument(
         "--variant",
@@ -1690,8 +1792,15 @@ def main(argv=None):
         action="store_true",
         dest="production",
         help="FAB-030: fabrication gate set — compile_goal=fabrication, strict KiCad/JIT, "
-        "verified parts, strict footprint pads, OPENHAC_NO_NETWORK=1, schematic off by default "
-        "(set OPENHAC_PRODUCTION_SCHEMATIC=1 to keep .kicad_sch)",
+        "verified parts, strict footprint pads, OPENHAC_NO_NETWORK=1; enables kicad-cli sch erc "
+        "(FAB-071) unless --no-schematic. Cannot combine with --compile-goal handoff (FAB-060).",
+    )
+    p_compile.add_argument(
+        "--allow-network",
+        action="store_true",
+        dest="allow_network",
+        help="FAB-070: allow network under fabrication/--production (sets OPENHAC_ALLOW_NETWORK=1; "
+        "required when that env is set in fab mode; stamped on the compile manifest).",
     )
     p_compile.add_argument(
         "--require-verified-parts",
@@ -2093,10 +2202,23 @@ def main(argv=None):
     p_fab.add_argument(
         "--assembler",
         default=None,
-        choices=("jlc", "jlcpcb"),
-        help="MFG-010: also write assembler-shaped BOM/CPL (jlc fails closed on missing LCSC)",
+        metavar="NAME|PROFILE.json",
+        help="Also write the assembler's BOM/CPL: bundled profile (jlc, generic) or a path to your "
+        "own profile JSON. Fails closed when required part numbers are missing.",
     )
     p_fab.set_defaults(func=cmd_export_fab)
+
+    p_check = export_sub.add_parser(
+        "check",
+        help="Can this board be ordered? Exports fab files and checks them, every fab profile and "
+        "every assembler profile (or only those named). Exit 1 if any fails.",
+    )
+    p_check.add_argument("pcb", help="Path to .kicad_pcb (its .kicad_pro and BOM .csv next to it)")
+    p_check.add_argument("-o", "--output", required=True, help="Output directory for the exported files")
+    p_check.add_argument("--fab", action="append", default=[], help="Fab profile name or JSON path (repeatable)")
+    p_check.add_argument("--assembler", action="append", default=[], help="Assembler profile name or JSON path (repeatable)")
+    p_check.add_argument("--json", help="Also write the full report as JSON")
+    p_check.set_defaults(func=cmd_export_check)
 
     p_jlc = export_sub.add_parser(
         "jlc",
@@ -2127,6 +2249,20 @@ def main(argv=None):
         help="Write empty LCSC cells instead of failing (still does not invent SKUs)",
     )
     p_jlc.set_defaults(func=cmd_export_jlc)
+
+    p_pack = export_sub.add_parser(
+        "assembler-pack",
+        help="Assembler BOM + placement file from a profile (jlc, generic, or your own JSON)",
+    )
+    p_pack.add_argument("source", help="BOM .csv or .kicad_pcb (sibling .csv)")
+    p_pack.add_argument("-o", "--output", required=True, help="Output directory")
+    p_pack.add_argument("--assembler", required=True, metavar="NAME|PROFILE.json")
+    p_pack.add_argument("--bom", default=None, help="Explicit OpenHaC BOM CSV")
+    p_pack.add_argument(
+        "--allow-missing-part-numbers", action="store_false", dest="strict", default=True,
+        help="Write empty cells for missing required part numbers instead of failing",
+    )
+    p_pack.set_defaults(func=cmd_export_assembler_pack)
 
     p_doc = subparsers.add_parser("doctor", help="Check toolchain availability and configured paths")
     p_doc.add_argument(

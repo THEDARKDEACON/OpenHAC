@@ -45,8 +45,11 @@ def generate_netlist(circuit, filepath: str | Path) -> Path:
     tool.text = "OpenHaC CircuitIR Netlist Generator"
     
     # Components (parts)
+    # Schematic-only symbols (PWR_FLAG) are not physical parts: KiCad's own netlister
+    # omits them, and listing them would add bogus footprints on "Update PCB".
+    physical = cir.physical_components()
     components = SubElement(root, "components")
-    for comp_node in cir.components.values():
+    for comp_node in physical.values():
         comp = SubElement(components, "comp")
         comp.set("ref", comp_node.refdes)
         
@@ -79,6 +82,8 @@ def generate_netlist(circuit, filepath: str | Path) -> Path:
         for pin_path in net_node.connected_pin_paths:
             if "." in pin_path:
                 ref, pin = pin_path.rsplit(".", 1)
+                if ref not in physical:
+                    continue
                 node = SubElement(net_elem, "node")
                 node.set("ref", ref)
                 node.set("pin", pin)

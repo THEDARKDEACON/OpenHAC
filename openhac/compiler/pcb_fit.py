@@ -74,6 +74,31 @@ def _bbox_from_any(bb) -> _BBox:
     raise TypeError(f"Unsupported bbox type: {type(bb)!r}")
 
 
+def _body_bbox(fp) -> "_BBox | None":
+    """Footprint extent without text; pads only for a mounting hole."""
+    try:
+        name = str(fp.GetFPID().GetLibItemName())
+    except Exception:
+        name = ""
+    if name.startswith("MountingHole"):
+        boxes = []
+        try:
+            for pad in fp.Pads():
+                boxes.append(_bbox_from_any(pad.GetBoundingBox()))
+        except Exception:
+            boxes = []
+        if not boxes:
+            return None
+        return _BBox(min(b.left for b in boxes), min(b.top for b in boxes),
+                     max(b.right for b in boxes), max(b.bottom for b in boxes))
+    for args in ((False, False), (False,)):
+        try:
+            return _bbox_from_any(fp.GetBoundingBox(*args))
+        except Exception:
+            continue
+    return None
+
+
 def _footprint_ref_bbox_pairs(pcb) -> list[tuple[str, _BBox]]:
     """Collect (reference, bbox) for each footprint; skips entries with no bbox."""
     fps = []
@@ -91,6 +116,8 @@ def _footprint_ref_bbox_pairs(pcb) -> list[tuple[str, _BBox]]:
         except Exception:
             ref = "?"
         try:
+            # Includes Reference/Value text on purpose: in fabrication mode KiCad DRC fails on
+            # silkscreen overlap, and this gate is what keeps labels from landing on other parts.
             fbb = _bbox_from_any(fp.GetBoundingBox())
         except Exception:
             continue
@@ -205,7 +232,12 @@ def pcb_fit_violations_from_pcbnew_board(
             violations.append(f"PCB fit: footprint {ref} has no bounding box ({e}).")
             continue
 
-        if not allowed.contains(fbb):
+        # On the board means the part itself: its body and pads, not the reference / value
+        # labels (those are checked against other parts below, and by KiCad DRC against the
+        # edge). A mounting hole is where it was declared; its pad is what must be on board
+        # (a screw head may overhang the edge, as on an Arduino UNO).
+        body = _body_bbox(fp) or fbb
+        if not allowed.contains(body):
             violations.append(
                 f"PCB fit: footprint {ref} is outside Edge.Cuts bbox "
                 f"(fp=({fbb.left},{fbb.top})..({fbb.right},{fbb.bottom}), "
@@ -223,17 +255,7 @@ def pcb_fit_violations_from_pcbnew_board(
             half = int(clr_iu // 2)
         except Exception:
             half = 0
-        pair_boxes: list[tuple[str, _BBox]] = []
-        for fp in fps:
-            try:
-                ref = str(fp.GetReference())
-            except Exception:
-                ref = "?"
-            try:
-                fbb = _bbox_from_any(fp.GetBoundingBox())
-            except Exception:
-                continue
-            pair_boxes.append((ref, fbb))
+        pair_boxes = _footprint_ref_bbox_pairs(pcb)
         reported = 0
         max_msgs = 48
         for i in range(len(pair_boxes)):

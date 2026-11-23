@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 from openhac.core.domains import DomainKind, ElectricalDomain
 from openhac.core.protocol import SignalDirection
@@ -39,10 +39,13 @@ class PinNode:
     logic_level: Optional[float] = None
     voltage_rating: Optional[float] = None
     current_limit: Optional[float] = None
+    #: Raw KiCad-style electrical type ("power_in", "output", "no_connect", ...).
+    pin_type: str = "passive"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "number": self.number,
+            "pin_type": self.pin_type,
             "name": self.name,
             "direction": self.direction.value if isinstance(self.direction, SignalDirection) else str(self.direction),
             "domain": _domain_to_dict(self.domain),
@@ -83,6 +86,7 @@ class PinNode:
             logic_level=data.get("logic_level"),
             voltage_rating=data.get("voltage_rating"),
             current_limit=data.get("current_limit"),
+            pin_type=str(data.get("pin_type", "passive")),
         )
 
 
@@ -98,9 +102,12 @@ class ComponentNode:
     pins: Dict[str, PinNode] = field(default_factory=dict)
     attributes: Dict[str, Any] = field(default_factory=dict)
     dnp: bool = False
+    #: Schematic-only symbol (PWR_FLAG): kept for ERC, excluded from netlist/BOM/PCB.
+    virtual: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
+            "virtual": self.virtual,
             "fq_path": self.fq_path,
             "refdes": self.refdes,
             "mpn": self.mpn,
@@ -125,6 +132,7 @@ class ComponentNode:
             pins=pins,
             attributes=dict(data.get("attributes", {})),
             dnp=bool(data.get("dnp", False)),
+            virtual=bool(data.get("virtual", False)),
         )
 
 
@@ -273,6 +281,10 @@ class CircuitIR:
     buses: Dict[str, BusNode] = field(default_factory=dict)
     constraints: Tuple[ConstraintNode, ...] = field(default_factory=tuple)
     metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def physical_components(self) -> Dict[str, ComponentNode]:
+        """Components that exist on the PCB (excludes schematic-only virtual symbols)."""
+        return {r: c for r, c in self.components.items() if not c.virtual}
 
     def get_component(self, refdes_or_path: str) -> Optional[ComponentNode]:
         """Lookup component by reference designator or fully-qualified path."""

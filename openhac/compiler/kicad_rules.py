@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Sequence, Union
+from typing import Iterable, List, Optional, Tuple, Union
 
 from openhac.core.constraints import Constraint
 from openhac.ir.circuit_ir import CircuitIR, ConstraintNode
 
 logger = logging.getLogger("openhac.compiler.kicad_rules")
+
+
+_PLACEMENT_KINDS = ("edge", "distance_min", "distance_max", "exact_center")
 
 
 def constraint_node_to_kicad_dru(node: ConstraintNode, index: int = 1) -> str:
@@ -143,9 +146,19 @@ def constraint_node_to_kicad_dru(node: ConstraintNode, index: int = 1) -> str:
             f'  (condition "A.intersectsArea([{x_min}mm, {y_min}mm, {x_max}mm, {y_max}mm]) && A.Layer.isMember({layers_str})"))'
         )
 
+    elif kind in _PLACEMENT_KINDS:
+        # Not expressible as a KiCad rule; re-measured on the delivered board instead
+        # (openhac.compiler.constraint_verify, <project>.openhac-constraint-check.json).
+        return ""
+
     else:
-        # Generic fallback
-        return f'# Note: Unhandled constraint kind {kind!r} ({params})'
+        # Nothing translates or checks this kind: refuse instead of writing a comment
+        # nobody reads (L4-VER-006 / L4-PCK-002).
+        from openhac.compiler.constraint_verify import UnhandledConstraintError
+
+        raise UnhandledConstraintError(
+            f"constraint kind {kind!r} is neither a KiCad rule nor re-measured ({params})"
+        )
 
 
 def generate_kicad_dru(
@@ -180,6 +193,39 @@ def generate_kicad_dru(
         logger.info(f"Emitted KiCad custom DRC rules to {p}")
 
     return full_text
+
+
+_MERGE_BEGIN = "# >>> OpenHaC constraint compiler rules"
+_MERGE_END = "# <<< OpenHaC constraint compiler rules"
+
+
+def merge_kicad_dru(path: Union[Path, str], generated: str) -> Path:
+    """Add constraint-compiler rules to an existing ``.kicad_dru`` without discarding it.
+
+    The project step writes the net-class rules (IPC track widths, vias, diff pairs, skew)
+    into the same file. Overwriting it here left the final project with none of them, so
+    KiCad DRC passed boards those rules would fail. The generated block is replaced on each
+    run, everything else is kept.
+    """
+    p = Path(path)
+    body = "\n".join(
+        ln for ln in generated.splitlines()
+        if not ln.startswith("(version") and not ln.startswith("# Generated automatically")
+    ).strip()
+    existing = p.read_text(encoding="utf-8") if p.is_file() else "(version 1)\n"
+    if _MERGE_BEGIN in existing:
+        head, _, rest = existing.partition(_MERGE_BEGIN)
+        _, _, tail = rest.partition(_MERGE_END)
+        existing = head.rstrip() + "\n" + tail.lstrip("\n")
+    if not existing.lstrip().startswith("(version"):
+        existing = "(version 1)\n" + existing
+    text = existing.rstrip() + "\n"
+    if body:
+        text += f"\n{_MERGE_BEGIN}\n{body}\n{_MERGE_END}\n"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    logger.info("Merged constraint-compiler rules into %s", p)
+    return p
 
 
 def export_circuit_dru(cir: CircuitIR, out_path: Union[Path, str]) -> Path:

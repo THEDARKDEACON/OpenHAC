@@ -215,3 +215,81 @@ def legalize_aabbs(
     bw = float(math.ceil(max_r + m))
     bh = float(math.ceil(max_b + m))
     return pos, bw, bh
+
+
+def _clamp(box: list[float], bounds: tuple[float, float, float, float]) -> bool:
+    """Move *box* inside *bounds* (a box larger than the bounds keeps its top-left inside)."""
+    x0, y0, x1, y1 = bounds
+    nx = min(max(box[0], x0), max(x0, x1 - box[2]))
+    ny = min(max(box[1], y0), max(y0, y1 - box[3]))
+    moved = abs(nx - box[0]) > 1e-9 or abs(ny - box[1]) > 1e-9
+    box[0], box[1] = nx, ny
+    return moved
+
+
+def _nearest_free(
+    box: list[float],
+    others: list[list[float]],
+    bounds: tuple[float, float, float, float],
+    gap: float,
+) -> tuple[float, float] | None:
+    """The free spot nearest *box* inside *bounds*: candidates are its own coordinates, the
+    bounds, and positions flush against every other box (so tight packings are found)."""
+    x0, y0, x1, y1 = bounds
+    w, h = box[2], box[3]
+    xs = {box[0], x0, x1 - w}
+    ys = {box[1], y0, y1 - h}
+    for o in others:
+        xs.update((o[0] + o[2] + gap, o[0] - gap - w, o[0]))
+        ys.update((o[1] + o[3] + gap, o[1] - gap - h, o[1]))
+    xs = {x for x in xs if x0 - 1e-6 <= x <= x1 - w + 1e-6}
+    ys = {y for y in ys if y0 - 1e-6 <= y <= y1 - h + 1e-6}
+    cands = sorted(((x - box[0]) ** 2 + (y - box[1]) ** 2, y, x) for x in xs for y in ys)
+    for _d, y, x in cands:
+        if not any(_collides(x, y, w, h, o[0], o[1], o[2], o[3], gap) for o in others):
+            return x, y
+    return None
+
+
+def legalize_aabbs_within(
+    items: Iterable[tuple[Hashable, float, float, float, float]],
+    *,
+    gap: float,
+    bounds: tuple[float, float, float, float],
+    obstacles: Iterable[tuple[float, float, float, float]] = (),
+    rounds: int = 400,
+) -> tuple[dict[Hashable, tuple[float, float]], int]:
+    """Legalize for a fixed outline: boxes stay inside *bounds* (x0, y0, x1, y1) and clear
+    the immovable *obstacles* (x0, y0, x1, y1).
+
+    The incoming placement is assumed nearly legal (a placer that respected the outline,
+    then local refinements). Nudging both boxes of a pair cascades on a full board, so here
+    a box that collides with nothing stays exactly where it is; larger boxes keep their
+    spot, and each smaller box in a conflict moves to the nearest free spot.
+
+    Returns ``(key → (x, y), problems)``: *problems* counts boxes that found no legal spot
+    (left where they were); non-zero means the parts do not fit and the caller should fall
+    back to growing the outline. *rounds* is accepted for signature parity.
+    """
+    del rounds
+    boxes: dict[Hashable, list[float]] = {}
+    for key, x, y, w, h in items:
+        ww, hh = float(w or 0.0), float(h or 0.0)
+        if ww > 0 and hh > 0:
+            boxes[key] = [float(x), float(y), ww, hh]
+    if not boxes:
+        return {}, 0
+    g = max(0.0, float(gap))
+    settled: list[list[float]] = [[o[0], o[1], o[2] - o[0], o[3] - o[1]] for o in obstacles]
+    problems = 0
+    for key in sorted(boxes, key=lambda k: (-(boxes[k][2] * boxes[k][3]), str(k))):
+        b = boxes[key]
+        _clamp(b, bounds)
+        if any(_collides(b[0], b[1], b[2], b[3], o[0], o[1], o[2], o[3], g) for o in settled):
+            spot = _nearest_free(b, settled, bounds, g)
+            if spot is None:
+                problems += 1
+            else:
+                b[0], b[1] = spot
+        settled.append(b)
+    return {k: (v[0], v[1]) for k, v in boxes.items()}, problems

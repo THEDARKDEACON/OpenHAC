@@ -1,8 +1,8 @@
-"""LIVE-008: localhost SVG viewer of KiCad's own export (not a symbol renderer).
+"""LIVE-008 / DOC-004: localhost SVG connectivity preview (not ERC, not a design review).
 
 Serves ``kicad-cli sch export svg`` / optional PCB SVG on 127.0.0.1 and polls
 mtime so ``openhac preview --watch`` refreshes without eeschema Reload.
-Never runs ``kicad-cli sch erc``.
+Never runs ``kicad-cli sch erc``. For EE handoff use ``*.design-report.md`` (DOC-001).
 """
 
 from __future__ import annotations

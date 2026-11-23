@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from pathlib import Path
 from typing import Any
 
 from openhac.compiler.kicad_artwork import FpPose
@@ -110,3 +111,82 @@ def parse_courtyard_local(footprint_block: str) -> tuple[float, float, float, fl
     from openhac.compiler.kicad_artwork import _courtyard_local_from_fp_block
 
     return _courtyard_local_from_fp_block(footprint_block)
+
+
+# --- PRO-021 pose delta (overlay vs fresh affinity seed) ---
+
+_POSE_DELTA_XY_MM = 0.05
+_POSE_DELTA_ROT_DEG = 0.5
+_pose_delta_events: list[dict[str, Any]] = []
+
+
+def clear_pose_deltas() -> None:
+    _pose_delta_events.clear()
+
+
+def record_pose_delta(
+    ref: str,
+    *,
+    fresh_x: float,
+    fresh_y: float,
+    fresh_rot: float,
+    overlay_x: float,
+    overlay_y: float,
+    overlay_rot: float,
+    artwork_role: str | None = None,
+) -> None:
+    """Record one footprint when overlay pose differs from the fresh place seed."""
+    dx = float(overlay_x) - float(fresh_x)
+    dy = float(overlay_y) - float(fresh_y)
+    drot = float(overlay_rot) - float(fresh_rot)
+    if abs(dx) < _POSE_DELTA_XY_MM and abs(dy) < _POSE_DELTA_XY_MM and abs(drot) < _POSE_DELTA_ROT_DEG:
+        return
+    _pose_delta_events.append(
+        {
+            "ref": str(ref or "").strip() or "?",
+            "dx_mm": round(dx, 4),
+            "dy_mm": round(dy, 4),
+            "drot_deg": round(drot, 3),
+            "fresh": {"x": float(fresh_x), "y": float(fresh_y), "rot": float(fresh_rot)},
+            "overlay": {"x": float(overlay_x), "y": float(overlay_y), "rot": float(overlay_rot)},
+            "artwork_role": artwork_role,
+            "kept_overlay": True,
+        }
+    )
+
+
+def flush_pose_delta_report(
+    output_dir: str | Path | None,
+    project_name: str,
+    *,
+    board=None,
+) -> Path | None:
+    """Write ``{project}.openhac-pose-delta.json`` when any deltas were recorded."""
+    import json
+
+    events = list(_pose_delta_events)
+    _pose_delta_events.clear()
+    if not events:
+        return None
+    base = Path(output_dir) if output_dir is not None else Path.cwd()
+    base.mkdir(parents=True, exist_ok=True)
+    out = base / f"{project_name}.openhac-pose-delta.json"
+    payload = {
+        "schema": "openhac.pose_delta.v1",
+        "project": project_name,
+        "count": len(events),
+        "deltas": events,
+        "note": (
+            "PRO-021: overlay vs fresh affinity seed. "
+            "hand / keep-artwork paths keep overlay poses (not silently overwritten)."
+        ),
+    }
+    out.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    logger.info("PRO-021: wrote pose-delta report (%s ref(s)) → %s", len(events), out)
+    try:
+        if board is not None:
+            board._last_pose_delta_path = str(out)
+            board._last_pose_delta_count = len(events)
+    except Exception:
+        pass
+    return out

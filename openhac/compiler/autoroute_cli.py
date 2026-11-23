@@ -193,6 +193,30 @@ def _freerouting_subprocess_timeout() -> float | None:
     return x
 
 
+def _sleep_slice(deadline: float, now: float, step: float = 0.5) -> float:
+    """Seconds to sleep before re-checking the router: at most *step*, never negative.
+
+    The deadline is checked, then the process is polled and a lock taken before the
+    sleep; the deadline can pass in between, and ``time.sleep`` raises on a negative
+    value, which killed FreeRouting and aborted the whole compile (L4-RTE-000).
+    """
+    return max(0.0, min(step, deadline - now))
+
+
+def freerouting_job_timeout_arg() -> list[str]:
+    """``--router.job_timeout`` a little inside our own kill timeout.
+
+    FreeRouting 2.x stops a job at ``job_timeout`` and still writes the best board it has to
+    the session file; killing the process at our subprocess timeout instead loses every route
+    and used to abort the whole compile. The hard kill stays as the backstop for a hang.
+    """
+    total = _freerouting_subprocess_timeout()
+    if total is None:
+        return []
+    secs = int(max(10.0, min(total * 0.85, total - 20.0)))
+    return [f"--router.job_timeout={secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}"]
+
+
 def _freerouting_argv(
     backend_kind: str,
     backend_val: str | list[str],
@@ -206,6 +230,9 @@ def _freerouting_argv(
     user_data = f"--user_data_path={user_dir}"
     if backend_kind == "jar":
         argv = ["java"]
+        if not _freerouting_gui_enabled():
+            # Never touch the display: AWT stays headless even if FreeRouting probes it.
+            argv.append("-Djava.awt.headless=true")
         xmx = _freerouting_xmx()
         if xmx:
             argv.append(f"-Xmx{xmx}")
@@ -225,6 +252,7 @@ def _freerouting_argv(
                 str(_freerouting_max_passes()),
                 "-mt",
                 str(_freerouting_max_threads()),
+                *freerouting_job_timeout_arg(),
             ]
         )
         return argv
@@ -241,6 +269,7 @@ def _freerouting_argv(
             f"--router.max_passes={_freerouting_max_passes()}",
             "-mp",
             str(_freerouting_max_passes()),
+            *freerouting_job_timeout_arg(),
         ]
     tpl = str(backend_val).strip()
     if not tpl:
@@ -292,7 +321,9 @@ def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
 
 
 def _freerouting_max_passes() -> int:
-    return _env_int("OPENHAC_FREEROUTING_MAX_PASSES", 12, lo=1, hi=200)
+    # Bounded by time, not passes: FreeRouting stops at --router.job_timeout and keeps its best
+    # route, and stops by itself once everything is routed. 12 left dense boards half routed.
+    return _env_int("OPENHAC_FREEROUTING_MAX_PASSES", 100, lo=1, hi=200)
 
 
 def _freerouting_max_threads() -> int:
@@ -621,7 +652,7 @@ def _run_freerouting_subprocess(
                                 break
                         if timeout_s is not None and (time.monotonic() - t0) >= timeout_s:
                             break
-                        time.sleep(min(0.5, deadline - time.monotonic()))
+                        time.sleep(_sleep_slice(deadline, time.monotonic()))
                 else:
                     time.sleep(0.5)
         except AutorouterFailedError:
@@ -644,76 +675,83 @@ def _run_freerouting_subprocess(
         return rc, "".join(out_chunks), "".join(err_chunks), elapsed, meta
 
 
-def fallback_route_with_pcbnew(pcb_path: str, *, no_autoroute_nets: list[str] | None = None) -> None:
-    """Best-effort routing fallback using pcbnew.
-
-    This is **not** a real autorouter. It draws a small number of straight-line
-    tracks between pads of common nets so the output PCB visibly contains tracks
-    when FreeRouting is not installed.
-    """
+def strip_pcb_copper_on_nets(pcb_path: str | Path, net_names: list[str] | None) -> int:
+    """PRO-002: remove tracks/vias on *net_names* after SES import (locked-net safety net)."""
+    blocked = {str(x).strip() for x in (net_names or []) if str(x).strip()}
+    if not blocked:
+        return 0
     try:
         import pcbnew  # type: ignore
     except Exception as e:  # pragma: no cover
-        raise AutorouterFailedError(f"pcbnew import failed for fallback router: {e}")
+        raise AutorouterFailedError(f"pcbnew import failed for no-autoroute strip: {e}") from e
 
-    board = pcbnew.LoadBoard(str(pcb_path))
-
-    # Route a bunch of nets so the PCB visibly contains tracks even without FreeRouting.
-    # This is intentionally simple (straight lines) and is not production routing.
-    preferred = ("GND", "3V3", "5V", "VBATT", "I2C_SDA", "I2C_SCL", "SPI1_SCK", "SPI1_MOSI", "SPI1_MISO")
+    pcb = Path(pcb_path)
+    board = pcbnew.LoadBoard(str(pcb))
     netinfo = board.GetNetsByName()
-    blocked = {str(x) for x in (no_autoroute_nets or []) if str(x).strip()}
-    names = [n for n in preferred if n in netinfo and n not in blocked]
-
-    # If named rails aren't present, just route the first few nets we can find.
-    if not names:
-        if hasattr(netinfo, "keys"):
-            names = [n for n in list(netinfo.keys()) if str(n) not in blocked][:40]
-        else:  # pragma: no cover
-            names = [n for n in list(netinfo) if str(n) not in blocked][:40]
-
-    # Use the board's current track width where possible.
-    try:
-        width = int(board.GetDesignSettings().GetCurrentTrackWidth())
-    except Exception:
-        width = int(200000)  # ~0.2mm-ish in internal units (KiCad-dependent)
-
-    max_tracks = 250
-    added = 0
-    for net_name in names:
+    codes: set[int] = set()
+    for name in blocked:
         try:
-            ni = netinfo[net_name]
+            if name in netinfo:
+                codes.add(int(netinfo[name].GetNetCode()))
         except Exception:
             continue
-        net_code = int(ni.GetNetCode())
-        pads = []
-        for fp in board.GetFootprints():
-            for pad in fp.Pads():
-                if int(pad.GetNetCode()) == net_code:
-                    pads.append(pad)
-        if len(pads) < 2:
+    if not codes:
+        return 0
+    removed = 0
+    for track in list(board.GetTracks()):
+        try:
+            if int(track.GetNetCode()) in codes:
+                board.Remove(track)
+                removed += 1
+        except Exception:
             continue
-        # Connect pads in a chain: p0->p1->p2... This yields many tracks on dense nets.
-        chain = pads[: min(len(pads), 30)]
-        for a_pad, b_pad in zip(chain, chain[1:]):
-            if added >= max_tracks:
-                break
-            a = a_pad.GetPosition()
-            b = b_pad.GetPosition()
-            t = pcbnew.PCB_TRACK(board)
-            t.SetNetCode(net_code)
-            t.SetWidth(width)
-            # Alternate layers a bit so it looks more "routed".
-            t.SetLayer(pcbnew.F_Cu if (added % 2 == 0) else pcbnew.B_Cu)
-            t.SetStart(a)
-            t.SetEnd(b)
-            board.Add(t)
-            added += 1
-        if added >= max_tracks:
-            break
+    if removed:
+        pcbnew.SaveBoard(str(pcb), board)
+        logger.info(
+            "PRO-002: stripped %s track/via item(s) on locked net(s) %s",
+            removed,
+            sorted(blocked),
+        )
+    return removed
 
-    pcbnew.SaveBoard(str(pcb_path), board)
-    logger.info("Fallback pcbnew routing added %s track(s).", added)
+
+_DSN_UNIT_MM = {"um": 1e-3, "mm": 1.0, "mil": 0.0254, "inch": 25.4, "cm": 10.0}
+
+
+def router_clearance_margin_mm() -> float:
+    """Extra clearance FreeRouting is asked to keep beyond the board's DRC rule.
+
+    FreeRouting rounds to its own grid and occasionally lands a track a micron or two inside
+    the clearance (seen as 0.198 mm vs 0.200 mm in KiCad DRC), which fails fab sign-off on an
+    otherwise clean board. A small margin keeps routed copper DRC-clean.
+    """
+    raw = (os.environ.get("OPENHAC_ROUTER_CLEARANCE_MARGIN_MM") or "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else 0.01
+    except ValueError:
+        return 0.01
+
+
+def pad_dsn_clearances(dsn_path: str | Path, margin_mm: float) -> int:
+    """Add *margin_mm* to every untyped ``(clearance N)`` rule in a Specctra DSN; returns count."""
+    if margin_mm <= 0:
+        return 0
+    path = Path(dsn_path)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"\(unit\s+(\w+)\)", text)
+    unit_mm = _DSN_UNIT_MM.get((m.group(1) if m else "um").lower(), 1e-3)
+    margin = margin_mm / unit_mm
+    count = 0
+
+    def bump(mm: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return f"(clearance {float(mm.group(1)) + margin:g})"
+
+    text = re.sub(r"\(clearance\s+([0-9.]+)\)", bump, text)
+    if count:
+        path.write_text(text, encoding="utf-8")
+    return count
 
 
 def export_dsn_with_ipc_widths(
@@ -722,14 +760,18 @@ def export_dsn_with_ipc_widths(
     required_netclass_widths_mm: dict[str, float] | None = None,
     require_dsn_widths: bool | None = None,
     dsn_path: str | Path | None = None,
+    no_autoroute_nets: list[str] | None = None,
 ) -> Path:
-    """Write a Specctra DSN with IPC-2152 class/net widths patched in.
+    """Write a Specctra DSN with IPC-2221 class/net widths patched in.
 
     Independent of FreeRouting. Callers can re-export after KiCad placement edits
     without running ``openhac compile`` (which would replace footprints).
 
     If *required_netclass_widths_mm* has no per-net map, widths are read from the
     saved ``.kicad_pcb`` / sibling ``.kicad_pro`` netclasses.
+
+    *no_autoroute_nets* (PRO-002): marked ``(type fix)`` in the DSN so FreeRouting
+    leaves those nets alone while still routing others.
     """
     pcb = Path(pcb_path)
     out = Path(dsn_path) if dsn_path else pcb.with_suffix(".dsn")
@@ -785,6 +827,9 @@ def export_dsn_with_ipc_widths(
             n = patch_dsn_ipc_widths(out, net_map)
             if n:
                 logger.info("IPC/DSN: patched FreeRouting widths for %d net(s).", n)
+        from openhac.compiler.pcb_physics import fine_pitch_net_rules_from_kicad_pro, patch_dsn_net_rules
+
+        patch_dsn_net_rules(out, fine_pitch_net_rules_from_kicad_pro(pcb.with_suffix(".kicad_pro")))
 
         if require_dsn_widths is None:
             strict_dsn = (os.environ.get("OPENHAC_REQUIRE_DSN_WIDTHS") or "").strip().lower() in (
@@ -812,6 +857,19 @@ def export_dsn_with_ipc_widths(
         raise
     except Exception as e:
         logger.debug("DSN width assert/patch skipped: %s", e)
+    try:
+        n = pad_dsn_clearances(out, router_clearance_margin_mm())
+        if n:
+            logger.info("DSN: added router clearance margin to %d rule(s).", n)
+    except Exception as e:
+        logger.warning("DSN clearance margin not applied: %s", e)
+    if no_autoroute_nets:
+        try:
+            from openhac.compiler.pcb_physics import mark_dsn_nets_no_autoroute
+
+            mark_dsn_nets_no_autoroute(out, list(no_autoroute_nets))
+        except Exception as e:
+            logger.warning("PRO-002 DSN no-autoroute mark failed: %s", e)
     return out
 
 
@@ -821,7 +879,8 @@ def run_freerouting(
     *,
     required_netclass_widths_mm: dict[str, float] | None = None,
     require_dsn_widths: bool | None = None,
-) -> None:
+    no_autoroute_nets: list[str] | None = None,
+) -> str:
     """Run the FreeRouting autorouter on *pcb_path*.
 
     Args:
@@ -831,6 +890,11 @@ def run_freerouting(
         required_netclass_widths_mm: Optional IPC class → min width (mm) to assert
             in the Specctra DSN before FreeRouting runs.
         require_dsn_widths: Override ``OPENHAC_REQUIRE_DSN_WIDTHS`` for hard-fail.
+        no_autoroute_nets: PRO-002 locked nets — marked fixed in DSN and stripped
+            from the PCB after SES import so FR still routes other nets.
+
+    Returns:
+        ``\"freerouting\"`` on success (path label for PRO-003 manifest).
 
     Raises:
         FreeRoutingNotFoundError: Jar path cannot be resolved (DSN is still written first).
@@ -840,11 +904,13 @@ def run_freerouting(
     pcb = Path(pcb_path)
     dsn_path = pcb.with_suffix(".dsn")
     ses_path = pcb.with_suffix(".ses")
+    blocked = [str(x).strip() for x in (no_autoroute_nets or []) if str(x).strip()]
 
     export_dsn_with_ipc_widths(
         pcb_path,
         required_netclass_widths_mm=required_netclass_widths_mm,
         require_dsn_widths=require_dsn_widths,
+        no_autoroute_nets=blocked or None,
     )
 
     backend_kind, backend_val = _resolve_freerouting_backend(freerouting_jar_path)
@@ -866,7 +932,7 @@ def run_freerouting(
         try:
             import freerouting  # type: ignore
         except Exception as e:
-            raise AutorouterFailedError(f"freerouting-client import failed: {e}")
+            raise AutorouterFailedError(f"freerouting-client import failed: {e}") from e
 
         base_url = (os.environ.get("OPENHAC_FREEROUTING_API_URL") or "").strip() or "https://api.freerouting.app"
         timeout_s = _env_timeout_seconds("OPENHAC_FREEROUTING_TIMEOUT_S", 1800.0)
@@ -946,7 +1012,7 @@ def run_freerouting(
             "No SES at %s; skipping import (leftover A* can still route the PCB).",
             ses_path,
         )
-        return
+        return "freerouting"
 
     logger.info(f"Importing SES {ses_path} into {pcb_path} ...")
     try:
@@ -956,4 +1022,11 @@ def run_freerouting(
     except Exception as e:
         raise AutorouterFailedError(f"Specctra SES import failed: {e}") from e
 
+    if blocked:
+        try:
+            strip_pcb_copper_on_nets(pcb_path, blocked)
+        except Exception as e:
+            logger.warning("PRO-002 post-SES copper strip failed: %s", e)
+
     logger.info(f"Autorouting complete: {pcb_path}")
+    return "freerouting"

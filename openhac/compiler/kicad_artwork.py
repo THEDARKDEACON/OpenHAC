@@ -479,7 +479,6 @@ def load_overlay_from_dir(output_dir: str | os.PathLike[str] | None, project_nam
 
 
 def overlay_files_exist(output_dir: str | os.PathLike[str] | None, project_name: str) -> bool:
-    ov = KicadArtworkOverlay()
     if not project_name:
         return False
     base = Path(output_dir) if output_dir is not None else Path.cwd()
@@ -583,15 +582,22 @@ def overlay_covers_all_footprints(overlay: KicadArtworkOverlay | None, board) ->
 
 
 def apply_symbol_overlay(positions: dict, rotations: dict, parts: Iterable, overlay: KicadArtworkOverlay | None) -> set[str]:
-    """Overwrite auto-layout xy/rot. Match UUID first (KiCad 9 may save Reference as R?)."""
+    """Overwrite auto-layout xy/rot. Match UUID first (KiCad 9 may save Reference as R?).
+
+    PRO-020: parts tagged ``OpenHaC_ArtworkRole=auto`` skip overlay (regenerate from IR);
+    ``hand`` and untagged parts keep overlay poses when present.
+    """
     applied: set[str] = set()
     if overlay is None:
         return applied
     if not overlay.symbols and not overlay.symbols_by_uuid:
         return applied
     from openhac.schematic.kicad_links import symbol_instance_uuid
+    from openhac.schematic.util import artwork_role_field
 
     for part in parts:
+        if artwork_role_field(part) == "auto":
+            continue
         ref = part_ref(part)
         pose = None
         try:

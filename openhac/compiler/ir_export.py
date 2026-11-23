@@ -6,7 +6,10 @@ schema (the IR). This decouples the Python frontend from backend layout engines.
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from openhac.ir.circuit_ir import CircuitIR
 
 from openhac.core.board import Board
 import openhac.core.circuit
@@ -146,7 +149,6 @@ def export_circuit_ir(
         CircuitIR dataclass instance.
     """
     from openhac.compiler.elaborator import elaborate
-    from openhac.ir.circuit_ir import CircuitIR
 
     cir = elaborate(circuit=circuit, board=board)
     if output_path:

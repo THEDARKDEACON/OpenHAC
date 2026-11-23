@@ -43,7 +43,7 @@ def _resolve_spice_id(part) -> str:
     if not m:
         warnings.warn(
             f"Part {ref} has no ref_prefix, defaulting to 'X'",
-            UserWarning,
+            UserWarning, stacklevel=2,
         )
     if ref.upper().startswith(prefix.upper()):
         return ref
@@ -115,12 +115,20 @@ def extract_passive_spice_value(text: str, *, kind: str = "") -> str | None:
     """Turn a generic name / description into an ngspice R/C/L value (SPS-015).
 
     ``C_VBUS_10U`` → ``10u``, ``R_CC1_5K1`` → ``5.1k``, ``10uF`` → ``10u``.
+    Capital ``M`` is mega (``meg``); lowercase ``m`` is milli (SPS-050).
     """
     if not text or not str(text).strip():
         return None
     kind_u = (kind or "").upper()[:1]
     last: str | None = None
-    for tok in re.split(r"[^0-9A-Za-z.µμ]+", str(text).replace("µ", "u").replace("μ", "u")):
+    normalized = (
+        str(text)
+        .replace("µ", "u")
+        .replace("μ", "u")
+        .replace("Ω", "ohm")
+        .replace("Ω", "ohm")
+    )
+    for tok in re.split(r"[^0-9A-Za-z.]+", normalized):
         if not tok:
             continue
         got = _token_to_spice_value(tok, kind=kind_u)
@@ -135,16 +143,22 @@ def _token_to_spice_value(tok: str, *, kind: str = "") -> str | None:
         return None
     if re.fullmatch(r"\d+V\d*", t, re.I):
         return None
-    # EIA 5K1 / 4R7
+    # EIA 5K1 / 4R7 / 4M7 — letter M/m in EIA notation is always mega.
     m = re.fullmatch(r"(\d+)([RKMNUP])(\d+)", t, re.I)
     if m:
         a, u, b = m.group(1), m.group(2).lower(), m.group(3)
         u = {"r": "", "k": "k", "m": "meg", "n": "n", "u": "u", "p": "p"}.get(u, u)
         return f"{a}.{b}{u}"
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)(pf|nf|uf|uh|mh|p|n|u|k|meg|m|f|h|r)?", t, re.I)
+    # Capture original suffix case before lowercasing (SPS-050: M→meg, m→milli).
+    m = re.fullmatch(
+        r"(\d+(?:\.\d+)?)(pf|nf|uf|uh|mh|mohm|ohm|meg|mr|p|n|u|k|m|f|h|r)?",
+        t,
+        re.I,
+    )
     if not m:
         return None
-    num, suf = m.group(1), (m.group(2) or "").lower()
+    num, suf_raw = m.group(1), (m.group(2) or "")
+    suf = suf_raw.lower()
     if not suf:
         if kind == "R" and re.fullmatch(r"\d+(?:\.\d+)?", num):
             return num
@@ -159,9 +173,25 @@ def _token_to_spice_value(tok: str, *, kind: str = "") -> str | None:
         return f"{num}u" if suf == "uh" else f"{num}"
     if suf == "mh":
         return f"{num}m"
+    if suf == "mr":
+        return f"{num}m"
+    if suf == "mohm":
+        # Mohm / MOHM / MΩ → meg; mohm → milli-ohm
+        if suf_raw[:1] == "M":
+            return f"{num}meg"
+        return f"{num}m"
+    if suf == "ohm":
+        return num
     if suf == "r":
         return num
-    if suf in ("p", "n", "u", "k", "meg", "m"):
+    if suf == "meg":
+        return f"{num}meg"
+    if suf == "m":
+        # Bare capital M → megohm/meg; lowercase m → milli
+        if suf_raw == "M":
+            return f"{num}meg"
+        return f"{num}m"
+    if suf in ("p", "n", "u", "k"):
         return f"{num}{suf}"
     return None
 
@@ -195,6 +225,11 @@ def _passive_value_for_part(part, spice_id: str, *, signoff: bool) -> str | None
     if last:
         return last
     if orig == "F":
+        # SPS-059: handoff may default fuses to 10m; sign-off requires an explicit value.
+        if signoff:
+            raise OpenHaCError(
+                f"SPS-015: {spice_id} has no numeric SPICE value (got {getattr(part, 'value', None)!r})."
+            )
         return "10m"
     if signoff:
         raise OpenHaCError(
@@ -280,6 +315,22 @@ def _analysis_refs_ok(analysis_lines: list[str], emitted: str, *, signoff: bool)
             raise OpenHaCError(
                 "SPS-021: analysis references V(out) but no node named out exists."
             )
+
+
+def _array_elements(part, node_of: dict[str, str]) -> list[tuple[str | None, str | None]]:
+    """Terminal pairs of a passive array, KiCad ``R_Pack`` / ``C_Pack`` numbering: with 2n
+    pins, element i joins pin i and pin 2n+1-i (1-8, 2-7, 3-6, 4-5). An open or no-connect
+    pin gives ``None`` for that side."""
+    nums = sorted((_pin_num(p) for p in _iter_pins(part)), key=natural_key)
+    n = len(nums)
+
+    def node(num: str) -> str | None:
+        tok = node_of.get(num)
+        return None if tok is None or tok.lower() == "noconnect" else tok
+
+    if n % 2 or nums != [str(i) for i in range(1, n + 1)]:
+        return [(None, None)]  # unknown pin layout: do not guess the pairing
+    return [(node(str(i)), node(str(n + 1 - i))) for i in range(1, n // 2 + 1)]
 
 
 def graph_deck_pin_parity(instance_line: str, expected_nodes: list[str]) -> None:
@@ -430,6 +481,7 @@ def generate_spice(
 
                 if pin_map and (signoff or subckt):
                     nodes_list: list[str] = []
+                    nc_loads: list[str] = []
                     for entry in pin_map:
                         pin = _find_pin(part, entry)
                         nname = _pin_net_name(pin) if pin is not None else None
@@ -442,13 +494,31 @@ def generate_spice(
                                     f"SPS-002: {spice_id} pin_map terminal {entry.subckt_index} "
                                     f"({entry.name or entry.num}) is unconnected; refusing to drop it."
                                 )
-                            nodes_list.append("0")
+                            # SPS-052: unique NC node + 1G to 0 (handoff convergence), not bare "0"
+                            idx = entry.subckt_index
+                            nc_node = f"NC_{spice_id}_{idx}"
+                            nodes_list.append(nc_node)
+                            nc_loads.append(f"RNC_{spice_id}_{idx} {nc_node} 0 1G")
                     nodes = " ".join(nodes_list)
                     sid = spice_id if spice_id.upper().startswith("X") else f"X{spice_id}"
                     line = f"{sid} {nodes} {subckt}"
                     f.write(line + "\n")
+                    for rline in nc_loads:
+                        f.write(rline + "\n")
                     emitted_refs.add(spice_id)
                     instance_parity.append((line, nodes_list))
+                    continue
+
+                # SPS-051: subckt without pin_map — never emit footprint pin-number order
+                if subckt and not pin_map:
+                    msg = (
+                        f"SPS-051: {spice_id} has Spice_Subckt {subckt!r} but no pin_map; "
+                        "refusing footprint pin-number emission order."
+                    )
+                    if signoff:
+                        raise OpenHaCError(msg)
+                    warnings.warn(msg, UserWarning, stacklevel=2)
+                    f.write(f"* skipped {spice_id}: subckt without pin_map (SPS-051)\n")
                     continue
 
                 nodes_with_num: list[tuple[str, str]] = []
@@ -473,13 +543,7 @@ def generate_spice(
                     elif not subckt and pfx in ("R", "C", "L", "F"):
                         f.write(f"* skipped {spice_id}: no numeric SPICE value (SPS-015)\n")
                         continue
-                if subckt and nodes_list:
-                    sid = spice_id if spice_id.upper().startswith("X") else f"X{spice_id}"
-                    line = f"{sid} {nodes} {subckt}"
-                    f.write(line + "\n")
-                    emitted_refs.add(spice_id)
-                    instance_parity.append((line, nodes_list))
-                elif (
+                if (
                     str(spice_id[:1]).upper() == "D"
                     and len(nodes_with_num) >= 2
                     and not subckt
@@ -492,6 +556,17 @@ def generate_spice(
                     f.write(line + "\n")
                     emitted_refs.add(spice_id)
                     instance_parity.append((line, [anode, cathode]))
+                elif pfx in ("R", "C", "L") and not subckt and len(list(_iter_pins(part))) > 2:
+                    # A resistor / capacitor array (R_Pack04, CAT16...): one element per
+                    # pair. Emitting all its pins on one R line made ngspice reject the deck.
+                    for k, (na, nb) in enumerate(_array_elements(part, dict(nodes_with_num)), start=1):
+                        if na is None or nb is None:
+                            f.write(f"* {spice_id} element {k} unused (open pin)\n")
+                            continue
+                        line = f"{emit_id}_{k} {na} {nb} {val}"
+                        f.write(line + "\n")
+                        instance_parity.append((line, [na, nb]))
+                    emitted_refs.add(spice_id)
                 elif is_primitive_ref(emit_id) or emit_id.upper().startswith("RF"):
                     if len(nodes_list) < 2:
                         continue
@@ -576,3 +651,36 @@ def spice_model_coverage_summary(
     need = sum(1 for r in rows if r["status"] in ("modeled", "unmodeled"))
     have = sum(1 for r in rows if r["status"] == "modeled")
     return {"parts_requiring_models": int(need), "parts_with_models": int(have)}
+
+
+_FIDELITY_RANK = {"vendor": 3, "physics": 2, "behavioural": 1, "behavioral": 1, "ideal": 0}
+
+
+def label_model_fidelity(kind: str, *, subckt: str = "", model_name: str = "") -> str:
+    """SPS-057: map model kind/name → vendor|physics|behavioural|ideal."""
+    k = str(kind or "").lower()
+    name = f"{subckt} {model_name}".upper()
+    if "DDEFAULT" in name or name.strip() in ("D",):
+        return "ideal"
+    if "LDO_BEH" in name or "BEH" in name or k in ("behavioural", "behavioral"):
+        return "behavioural"
+    if k in _FIDELITY_RANK:
+        return "behavioural" if k.startswith("behav") else k
+    return "physics" if k else "ideal"
+
+
+def require_model_fidelity(audit: dict, level: str = "physics") -> None:
+    """SPS-057: fail if any audited model is below *level*."""
+    need = _FIDELITY_RANK.get(str(level).lower(), 2)
+    bad = []
+    for m in audit.get("models") or []:
+        fid = str(m.get("fidelity") or label_model_fidelity(m.get("kind", ""), subckt=m.get("subckt", "")))
+        m["fidelity"] = fid
+        if _FIDELITY_RANK.get(fid, 0) < need:
+            bad.append(f"{m.get('generic_name') or m.get('mpn') or '?'}={fid}")
+    if bad:
+        from openhac.core.base import OpenHaCError
+
+        raise OpenHaCError(
+            f"SPS-057: require_model_fidelity={level!r} failed for: {', '.join(bad)}"
+        )

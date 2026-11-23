@@ -15,8 +15,7 @@ import re
 import sys
 from typing import Any
 
-from openhac.circuit import get_default_circuit
-from openhac.core.base import Component, LayoutGenerationError, Module
+from openhac.core.base import LayoutGenerationError, Module
 
 logger = logging.getLogger("openhac.pcb_placement")
 
@@ -51,6 +50,51 @@ def parse_footprint_id(footprint: str | None) -> tuple[str, str] | None:
     if not lib or not name:
         return None
     return lib, name
+
+
+def footprint_name_aliases(fp_name: str) -> list[str]:
+    """Ordered footprint name tries (KiCad often ships MSOP where catalogs say VSSOP)."""
+    name = str(fp_name or "").strip()
+    if not name:
+        return []
+    out: list[str] = [name]
+    if name.startswith("VSSOP-"):
+        out.append("MSOP-" + name[len("VSSOP-") :])
+    elif name.startswith("HVSSOP-"):
+        out.append("MSOP-" + name[len("HVSSOP-") :])
+    elif name.startswith("MSOP-"):
+        out.append("VSSOP-" + name[len("MSOP-") :])
+    # de-dupe preserving order
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for n in out:
+        if n not in seen:
+            seen.add(n)
+            uniq.append(n)
+    return uniq
+
+
+def load_footprint_with_aliases(plugin, pretty_dir: str, fp_name: str):
+    """``FootprintLoad`` with VSSOP↔MSOP (and similar) name fallbacks."""
+    last = None
+    for name in footprint_name_aliases(fp_name):
+        try:
+            fp = plugin.FootprintLoad(pretty_dir, name)
+        except Exception as e:
+            last = e
+            continue
+        if fp is not None:
+            if name != fp_name:
+                logger.info(
+                    "Footprint alias: loaded %s (requested %s) from %s",
+                    name,
+                    fp_name,
+                    pretty_dir,
+                )
+            return fp
+    if last is not None:
+        raise last
+    return None
 
 
 def footprint_search_roots() -> list[str]:
@@ -132,7 +176,34 @@ def circuit_parts_from_board(board) -> list[Any]:
                 continue
             seen.add(pid)
             parts.append(part)
+    # Footprint order in the saved board feeds the Specctra DSN, and FreeRouting's result
+    # depends on it: a run-to-run order change gave different routes (and occasionally
+    # unrouted nets) for the same placement. Natural refdes order makes it reproducible.
+    parts.sort(key=_refdes_sort_key)
     return parts
+
+
+def _set_deterministic_uuid(fp: Any, pcbnew_mod: Any, ref: str) -> None:
+    """Give a footprint a UUID derived from its refdes.
+
+    KiCad saves footprints sorted by UUID, and that order reaches the Specctra DSN; random
+    UUIDs made FreeRouting produce a different route (sometimes with unrouted nets) on every
+    compile of an unchanged design.
+    """
+    try:
+        from openhac.schematic.util import det_uuid
+
+        fp.SetUuidDirect(pcbnew_mod.KIID(det_uuid(f"footprint:{ref}")))
+    except Exception as e:  # older bindings without SetUuidDirect/KIID(str)
+        logger.debug("Deterministic footprint UUID not set for %s: %s", ref, e)
+
+
+def _refdes_sort_key(part: Any) -> tuple:
+    import re
+
+    ref = str(getattr(part, "ref", "") or "")
+    m = re.fullmatch(r"([^\d]*)(\d+)(.*)", ref)
+    return (m.group(1), int(m.group(2)), m.group(3)) if m else (ref, -1, "")
 
 
 def circuit_view_from_board(board) -> _BoardCircuitView:
@@ -179,7 +250,6 @@ def pin_pad_mismatch_records(board) -> list[dict]:
                 continue
             if _pin_covers_footprint_pad(pnum, pname, pads):
                 continue
-            key = pnum or pname
             out.append(
                 {
                     "refdes": str(getattr(part, "ref", "") or ""),
@@ -384,7 +454,7 @@ def _fp_size_mm_for_part(
         cache[fpid] = (grid_mm, grid_mm)
         return cache[fpid]
     try:
-        fp = plugin.FootprintLoad(pretty_dir, fpid[1])
+        fp = load_footprint_with_aliases(plugin, pretty_dir, fpid[1])
         if fp is None:
             raise ValueError("FootprintLoad returned None")
         bb = _footprint_pack_bbox(fp)
@@ -402,7 +472,6 @@ def _fp_size_mm_for_part(
         if os.environ.get("OPENHAC_COMPILE_GOAL", "").strip().lower() in (
             "fabrication", "fab", "push_button_fab", "push-button-fab", "pushbuttonfab"
         ):
-            from openhac.core.exceptions import LayoutGenerationError
             raise LayoutGenerationError(f"Failed loading footprint bbox for {fpid[0]}/{fpid[1]}: {e}") from e
         out = (grid_mm, grid_mm)
     cache[fpid] = out
@@ -730,6 +799,12 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
         logger.debug("NC sentinel unavailable during placement: %s", e)
 
     _OMITTED_FOOTPRINT_REFS.clear()
+    try:
+        from openhac.compiler.placement_intent import clear_pose_deltas
+
+        clear_pose_deltas()
+    except Exception:
+        pass
     circuit = circuit_view_from_board(board)
     pad_msgs = pin_pad_coverage_warnings(circuit)
     for msg in pad_msgs:
@@ -755,7 +830,9 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
     for part in circuit.parts:  # type: Any
         from openhac.core.dnp import part_is_dnp
 
-        if part_is_dnp(part):
+        from openhac.core.refdes import is_virtual_part
+
+        if part_is_dnp(part) or is_virtual_part(part):
             continue
         fpid = parse_footprint_id(getattr(part, "footprint", None))
         if fpid is None:
@@ -803,7 +880,7 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
 
             if not pretty_dir:
                 msg = (
-                    f"Footprint library directory not found for '{lib_name}.pretty'. "
+                    f"FAB-003: footprint library directory not found for '{lib_name}.pretty'. "
                     f"Searched: {footprint_search_roots()}"
                     + (f" EasyEDA fallback also failed (LCSC: {lcsc_id})." if lcsc_id else " No LCSC ID available for EasyEDA fallback.")
                 )
@@ -814,7 +891,7 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
                 continue
 
         if fpid is None:
-            msg = f"Part {getattr(part, 'ref', '?')}: footprint id unresolved after library search."
+            msg = f"FAB-003: part {getattr(part, 'ref', '?')}: footprint id unresolved after library search."
             if fabrication:
                 raise LayoutGenerationError(msg)
             logger.warning("%s; skipping part in PCB placement (handoff/dev).", msg)
@@ -823,9 +900,16 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
         lib, fp_name = fpid
         pretty_path = resolve_pretty_directory(lib)
         if pretty_path:
-            fp = plugin.FootprintLoad(pretty_path, fp_name)
+            fp = load_footprint_with_aliases(plugin, pretty_path, fp_name)
         else:
-            fp = pcbnew_mod.FootprintLoad(lib, fp_name)
+            fp = None
+            for alias in footprint_name_aliases(fp_name):
+                try:
+                    fp = pcbnew_mod.FootprintLoad(lib, alias)
+                except Exception:
+                    fp = None
+                if fp is not None:
+                    break
         if fp is None:
             msg = f"Failed to load footprint '{fp_name}' from {pretty_path or lib} for part {getattr(part, 'ref', '?')}."
             if fabrication:
@@ -836,6 +920,7 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
         
         pcb.Add(fp)
         fp.SetReference(part.ref)
+        _set_deterministic_uuid(fp, pcbnew_mod, part.ref)
         try:
             from openhac.schematic.kicad_links import bind_footprint_schematic_path
 
@@ -897,7 +982,30 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
         ov_fp = None
         if overlay is not None:
             ov_fp = getattr(overlay, "footprints", {}).get(str(getattr(part, "ref", "") or ""))
+        apply_overlay = False
         if ov_fp is not None:
+            from openhac.schematic.util import artwork_role_field
+
+            role = artwork_role_field(part)
+            # PRO-020: hand keeps overlay; auto regenerates; untagged = legacy keep.
+            apply_overlay = role != "auto"
+        if apply_overlay and ov_fp is not None:
+            # PRO-021: record affinity vs overlay disagreement before overwrite.
+            try:
+                from openhac.compiler.placement_intent import record_pose_delta
+
+                record_pose_delta(
+                    str(getattr(part, "ref", "") or ""),
+                    fresh_x=float(x_mm),
+                    fresh_y=float(y_mm),
+                    fresh_rot=0.0,
+                    overlay_x=float(ov_fp.x),
+                    overlay_y=float(ov_fp.y),
+                    overlay_rot=float(ov_fp.rot or 0.0),
+                    artwork_role=artwork_role_field(part) or None,
+                )
+            except Exception:
+                pass
             # LIVE-003: overlay (at) is already the KiCad footprint origin.
             x_mm, y_mm = float(ov_fp.x), float(ov_fp.y)
             fp.SetPosition(_to_board_vec(pcbnew_mod, x_mm, y_mm))
@@ -923,7 +1031,6 @@ def place_circuit_on_board(pcb, board, pcbnew_mod) -> None:
                 if os.environ.get("OPENHAC_COMPILE_GOAL", "").strip().lower() in (
                     "fabrication", "fab", "push_button_fab", "push-button-fab", "pushbuttonfab"
                 ):
-                    from openhac.core.exceptions import LayoutGenerationError
                     raise LayoutGenerationError(f"Could not calculate pack bbox offset for {getattr(part, 'ref', '?')}: {e}") from e
             fp.SetPosition(_to_board_vec(pcbnew_mod, x_mm, y_mm))
 
