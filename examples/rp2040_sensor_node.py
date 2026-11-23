@@ -205,11 +205,13 @@ def build_board() -> Board:
     board.declare_copper_pour_intent(pwr.gnd, layer="F.Cu", purpose="ground")
     board.declare_copper_pour_intent(pwr.gnd, layer="B.Cu", purpose="ground")
 
+    # PWR-022: current budgets drive IPC-2221 trace widths and fabrication gates.
+    board.set_net_current("VBUS_5V", 0.5, note="USB 2.0 port limit")
+    board.set_net_current("3V3", 0.2, note="RP2040 ~25 mA active + sensors + flash")
     return board
 
 
 board = build_board()
 
 if __name__ == "__main__":
-    from openhac.compiler.compile_pipeline import compile_board
-    compile_board(board, project_name="rp2040_sensor_node", output_dir=Path("./build/rp2040_node"))
+    board.compile(project_name="rp2040_sensor_node", output_dir=str(Path("./build/rp2040_node")))

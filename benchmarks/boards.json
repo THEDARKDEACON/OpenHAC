@@ -1,0 +1,73 @@
+{
+  "schema": "openhac.benchmark_boards.v1",
+  "notes": "Reference boards compiled hands-off (no human layout). Class A: 2-layer, low speed, few parts. Class B: MCU boards with USB/CAN/RS-485 and regulators. Class C: real published reference designs that push the limits (fine-pitch QFN on 2 layers, many supply pins, multi-sheet). 'goal' is the compile goal; every board is placed and routed when FreeRouting is available. 'network': true boards fetch footprints (EasyEDA) at compile time and only run with --network.",
+  "boards": [
+    {
+      "name": "golden_resistor_bridge",
+      "class": "A",
+      "script": "examples/fab_golden_resistor_bridge.py",
+      "goal": "fabrication",
+      "schematic": true
+    },
+    {
+      "name": "rs485_signoff_node",
+      "class": "A",
+      "script": "examples/sso041_signoff_node.py",
+      "goal": "handoff",
+      "schematic": true
+    },
+    {
+      "name": "rp2040_sensor_node",
+      "class": "B",
+      "script": "examples/rp2040_sensor_node.py",
+      "goal": "handoff",
+      "schematic": true,
+      "args": [
+        "--allow-risky-parts"
+      ],
+      "network": true
+    },
+    {
+      "name": "esp32c3_usb_node",
+      "class": "B",
+      "script": "examples/complex_esp32c3_usb_node.py",
+      "goal": "handoff",
+      "schematic": true
+    },
+    {
+      "name": "rs485_node",
+      "class": "B",
+      "script": "examples/complex_rs485_node.py",
+      "goal": "handoff",
+      "schematic": true
+    },
+    {
+      "name": "stm32_can_node",
+      "class": "B",
+      "script": "examples/complex_stm32_can_node.py",
+      "goal": "handoff",
+      "schematic": true
+    },
+    {
+      "name": "sensor_hub",
+      "class": "B",
+      "script": "examples/complex_sensor_hub.py",
+      "goal": "handoff",
+      "schematic": true
+    },
+    {
+      "name": "rp2040_minimal",
+      "class": "C",
+      "script": "examples/complex_rp2040_minimal.py",
+      "goal": "handoff",
+      "schematic": true
+    },
+    {
+      "name": "uno_r3",
+      "class": "C",
+      "script": "examples/complex_uno_r3.py",
+      "goal": "handoff",
+      "schematic": true
+    }
+  ]
+}

@@ -1,0 +1,189 @@
+{
+  "results": [
+    {
+      "name": "golden_resistor_bridge",
+      "class": "A",
+      "compile_ok": true,
+      "parts": 2,
+      "placed": 2,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "spice_state": "pass",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "pass"
+    },
+    {
+      "name": "rs485_signoff_node",
+      "class": "A",
+      "compile_ok": true,
+      "parts": 9,
+      "placed": 9,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [],
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "spice_state": "pass",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "pass"
+    },
+    {
+      "name": "rp2040_sensor_node",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 9,
+      "placed": 9,
+      "drc_errors": 21,
+      "unconnected": 20,
+      "erc_errors": 0,
+      "sch_defects": 0
+    },
+    {
+      "name": "esp32c3_usb_node",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 20,
+      "placed": 20,
+      "fab_files_ok": true,
+      "fab_ok": [],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "spice_state": "incomplete",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "pass"
+    },
+    {
+      "name": "rs485_node",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 23,
+      "placed": 23,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "spice_state": "incomplete",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "pass"
+    },
+    {
+      "name": "stm32_can_node",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 23,
+      "placed": 23,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "spice_state": "incomplete",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "pass"
+    },
+    {
+      "name": "sensor_hub",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 21,
+      "placed": 21,
+      "fab_files_ok": true,
+      "fab_ok": [],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "spice_state": "incomplete",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "pass"
+    },
+    {
+      "name": "rp2040_minimal",
+      "class": "C",
+      "compile_ok": true,
+      "parts": 31,
+      "placed": 31,
+      "fab_files_ok": true,
+      "fab_ok": [],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 1,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "note": "Routes partially (34 of 125 connections unrouted in the recording run); FreeRouting's result varies run to run, so unconnected is not gated until the board routes fully. drc_errors is 1 since the project keeps its custom rules (they were being overwritten): USB_DP/USB_DM skew 4.3 mm against the declared 0.5 mm. The router does not length-match; gate it back to 0 when length tuning exists.",
+      "spice_state": "incomplete",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "fail"
+    },
+    {
+      "name": "uno_r3",
+      "class": "C",
+      "compile_ok": true,
+      "parts": 48,
+      "placed": 48,
+      "fab_files_ok": true,
+      "fab_ok": [],
+      "asm_ok": [
+        "generic"
+      ],
+      "drc_errors": 0,
+      "erc_errors": 0,
+      "sch_defects": 0,
+      "note": "Places all 48 parts inside the declared 68.58 x 53.34 mm outline; routes partially (7, 14 and 17 connections unrouted in three runs). FreeRouting's result varies run to run, so unconnected is not gated until the board routes fully.",
+      "spice_state": "incomplete",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "routing_state": "incomplete"
+    }
+  ]
+}

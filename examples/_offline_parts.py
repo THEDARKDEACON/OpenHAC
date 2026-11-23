@@ -10,10 +10,14 @@ import json
 from typing import Any
 
 
-def _pinout(pins: dict[int | str, tuple[str, str]]) -> str:
+def _pinout(pins: dict[int | str, tuple]) -> str:
+    """Pin table: ``num -> (name, type)`` or ``(name, type, unit)`` for multi-unit symbols."""
     rows = []
-    for num, (name, typ) in pins.items():
-        rows.append({"num": str(num), "name": name, "type": typ})
+    for num, spec in pins.items():
+        row = {"num": str(num), "name": spec[0], "type": spec[1]}
+        if len(spec) > 2:
+            row["unit"] = int(spec[2])
+        rows.append(row)
     return json.dumps(rows)
 
 
@@ -21,7 +25,7 @@ def offline_part(
     *,
     generic_name: str,
     footprint: str,
-    pins: dict[int | str, tuple[str, str]],
+    pins: dict[int | str, tuple],
     category: str,
     symbol: str = "Device:R",
     mpn: str | None = None,
@@ -1040,6 +1044,369 @@ AD620 = offline_part(
 AD620["spice_include"] = "ad620.cir"
 AD620["spice_subckt"] = "AD620"
 
+
+
+# --- RP2040 minimal design (Raspberry Pi reference) ----------------------------
+
+
+def _rp2040_pins() -> dict[int | str, tuple[str, str]]:
+    """RP2040 QFN-56 pin map (datasheet / KiCad ``MCU_RaspberryPi:RP2040``); pad 57 is the EP."""
+    pins: dict[int | str, tuple[str, str]] = {}
+    for i, n in enumerate((1, 10, 22, 33, 42, 49), start=1):
+        pins[n] = (f"IOVDD_{i}", "power_in")
+    gpio_pads = list(range(2, 10)) + list(range(11, 19)) + list(range(27, 33)) + list(range(34, 38))
+    for g, n in enumerate(gpio_pads):
+        pins[n] = (f"GPIO{g}", "bidirectional")
+    for g, n in zip(range(26, 30), range(38, 42)):
+        pins[n] = (f"GPIO{g}", "bidirectional")
+    pins.update({
+        19: ("TESTEN", "input"),
+        20: ("XIN", "input"),
+        21: ("XOUT", "output"),
+        23: ("DVDD_1", "power_in"),
+        24: ("SWCLK", "input"),
+        25: ("SWDIO", "bidirectional"),
+        26: ("RUN", "input"),
+        43: ("ADC_AVDD", "power_in"),
+        44: ("VREG_VIN", "power_in"),
+        45: ("VREG_VOUT", "power_out"),
+        46: ("USB_DM", "bidirectional"),
+        47: ("USB_DP", "bidirectional"),
+        48: ("USB_VDD", "power_in"),
+        50: ("DVDD_2", "power_in"),
+        51: ("QSPI_SD3", "bidirectional"),
+        52: ("QSPI_SCLK", "output"),
+        53: ("QSPI_SD0", "bidirectional"),
+        54: ("QSPI_SD2", "bidirectional"),
+        55: ("QSPI_SD1", "bidirectional"),
+        56: ("QSPI_SS", "output"),
+        57: ("GND", "power_in"),
+    })
+    return pins
+
+
+RP2040 = offline_part(
+    generic_name="RP2040",
+    footprint="Package_DFN_QFN:QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm",
+    pins=_rp2040_pins(),
+    category="Microcontroller",
+    symbol="MCU_RaspberryPi:RP2040",
+    package="QFN-56",
+    mpn="RP2040",
+    description="Raspberry Pi RP2040 dual Cortex-M0+, QFN-56 7x7 mm 0.4 mm pitch",
+)
+
+W25Q128JVS = offline_part(
+    generic_name="W25Q128JVS",
+    footprint="Package_SO:SOIC-8_5.3x5.3mm_P1.27mm",
+    pins={
+        1: ("CS", "input"),
+        2: ("DO_IO1", "bidirectional"),
+        3: ("WP_IO2", "bidirectional"),
+        4: ("GND", "power_in"),
+        5: ("DI_IO0", "bidirectional"),
+        6: ("CLK", "input"),
+        7: ("HOLD_IO3", "bidirectional"),
+        8: ("VCC", "power_in"),
+    },
+    category="Memory",
+    symbol="Memory_Flash:W25Q128JVS",
+    package="SOIC-8 208mil",
+    mpn="W25Q128JVSIQ",
+    description="128 Mbit QSPI NOR flash, SOIC-8 208 mil",
+)
+
+NCP1117_33 = offline_part(
+    generic_name="NCP1117_3V3",
+    footprint="Package_TO_SOT_SMD:SOT-223-3_TabPin2",
+    pins={1: ("GND", "power_in"), 2: ("VO", "power_out"), 3: ("VI", "power_in")},
+    category="Regulator",
+    symbol="Regulator_Linear:NCP1117-3.3_SOT223",
+    package="SOT-223",
+    mpn="NCP1117LPST33T3G",
+    description="3.3 V 1 A LDO, SOT-223",
+)
+
+USB_MICRO_B = offline_part(
+    generic_name="USB_MICRO_B",
+    footprint="Connector_USB:USB_Micro-B_Molex-105017-0001",
+    pins={
+        1: ("VBUS", "power_out"),
+        2: ("D-", "bidirectional"),
+        3: ("D+", "bidirectional"),
+        4: ("ID", "passive"),
+        5: ("GND", "power_out"),
+        "SH": ("SHIELD", "passive"),
+    },
+    category="Connector",
+    symbol="Connector:USB_B_Micro",
+    package="Micro-B",
+    mpn="105017-0001",
+    description="USB 2.0 Micro-B receptacle, SMD",
+)
+
+XTAL_12MHZ = offline_part(
+    generic_name="XTAL_12MHZ",
+    footprint="Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm",
+    pins={1: ("X1", "passive"), 2: ("GND", "passive"), 3: ("X2", "passive"), 4: ("GND2", "passive")},
+    category="Crystal",
+    symbol="Device:Crystal_GND24",
+    package="3225",
+    mpn="ABM8-272-T3",
+    description="12 MHz crystal, 10 pF CL, 3.2x2.5 mm (Abracon ABM8-272-T3)",
+)
+
+SW_TACT = offline_part(
+    generic_name="SW_TACT",
+    footprint="Button_Switch_SMD:SW_SPST_B3S-1000",
+    pins={1: ("1", "passive"), 2: ("2", "passive")},
+    category="Switch",
+    symbol="Switch:SW_Push",
+    package="B3S",
+    mpn="B3S-1000",
+    description="SMD tactile switch 6x6 mm",
+)
+
+HEADER_1x03 = offline_part(
+    generic_name="HDR_1x03",
+    footprint="Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical",
+    pins={i: (str(i), "passive") for i in range(1, 4)},
+    category="Connector",
+    symbol="Connector:Conn_01x03_Pin",
+    package="PinHeader",
+    description="1x3 pin header",
+)
+
+HEADER_1x20 = offline_part(
+    generic_name="HDR_1x20",
+    footprint="Connector_PinHeader_2.54mm:PinHeader_1x20_P2.54mm_Vertical",
+    pins={i: (str(i), "passive") for i in range(1, 21)},
+    category="Connector",
+    symbol="Connector:Conn_01x20_Pin",
+    package="PinHeader",
+    description="1x20 pin header",
+)
+
+
+# --- UNO R3-class board (Arduino UNO R3 reference design) ----------------------
+
+def _atmega328p_dip_pins() -> dict[int | str, tuple]:
+    pins: dict[int | str, tuple] = {1: ("RESET", "input"), 7: ("VCC", "power_in"), 8: ("GND_1", "power_in"),
+                                    9: ("XTAL1", "bidirectional"), 10: ("XTAL2", "bidirectional"),
+                                    20: ("AVCC", "power_in"), 21: ("AREF", "passive"), 22: ("GND_2", "power_in")}
+    for i, n in enumerate((2, 3, 4, 5, 6, 11, 12, 13)):
+        pins[n] = (f"PD{i}", "bidirectional")
+    for i, n in enumerate(range(14, 20)):
+        pins[n] = (f"PB{i}", "bidirectional")
+    for i, n in enumerate(range(23, 29)):
+        pins[n] = (f"PC{i}", "bidirectional")
+    return pins
+
+
+ATMEGA328P_DIP = offline_part(
+    generic_name="ATMEGA328P",
+    footprint="Package_DIP:DIP-28_W7.62mm_Socket",
+    pins=_atmega328p_dip_pins(),
+    category="Microcontroller",
+    symbol="MCU_Microchip_ATmega:ATmega328P-P",
+    package="DIP-28",
+    mpn="ATMEGA328P-PU",
+    description="8-bit AVR, 32 KB flash, DIP-28 in a socket",
+)
+
+
+def _atmega16u2_pins() -> dict[int | str, tuple]:
+    pins: dict[int | str, tuple] = {
+        1: ("XTAL1", "input"), 2: ("XTAL2", "bidirectional"), 3: ("GND_1", "power_in"), 4: ("VCC", "power_in"),
+        5: ("PC2", "bidirectional"), 13: ("PD7", "bidirectional"), 22: ("PC7", "bidirectional"),
+        23: ("PC6", "bidirectional"), 24: ("RESET", "bidirectional"), 25: ("PC5", "bidirectional"),
+        26: ("PC4", "bidirectional"), 27: ("UCAP", "passive"), 28: ("UGND", "power_in"), 29: ("DP", "bidirectional"),
+        30: ("DM", "bidirectional"), 31: ("UVCC", "power_in"), 32: ("AVCC", "power_in"), 33: ("GND_EP", "power_in"),
+    }
+    for i, n in enumerate(range(6, 13)):
+        pins[n] = (f"PD{i}", "bidirectional")
+    for i, n in enumerate(range(14, 22)):
+        pins[n] = (f"PB{i}", "bidirectional")
+    return pins
+
+
+ATMEGA16U2 = offline_part(
+    generic_name="ATMEGA16U2",
+    footprint="Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.1x3.1mm",
+    pins=_atmega16u2_pins(),
+    category="Microcontroller",
+    symbol="MCU_Microchip_ATmega:ATmega16U2-M",
+    package="QFN-32",
+    mpn="ATMEGA16U2-MU",
+    description="USB AVR (USB-serial bridge), QFN-32 5x5 mm 0.5 mm pitch",
+)
+
+NCP1117_50 = offline_part(
+    generic_name="NCP1117_5V0",
+    footprint="Package_TO_SOT_SMD:SOT-223-3_TabPin2",
+    pins={1: ("GND", "power_in"), 2: ("VO", "power_out"), 3: ("VI", "power_in")},
+    category="Regulator",
+    symbol="Regulator_Linear:NCP1117-5.0_SOT223",
+    package="SOT-223",
+    mpn="NCP1117ST50T3G",
+    description="5 V 1 A LDO, SOT-223",
+)
+
+LP2985_33 = offline_part(
+    generic_name="LP2985_3V3",
+    footprint="Package_TO_SOT_SMD:SOT-23-5",
+    pins={1: ("VIN", "power_in"), 2: ("GND", "power_in"), 3: ("EN", "input"), 4: ("BP", "passive"),
+          5: ("VOUT", "power_out")},
+    category="Regulator",
+    symbol="Regulator_Linear:LP2985-3.3",
+    package="SOT-23-5",
+    mpn="LP2985-33DBVR",
+    description="3.3 V 150 mA LDO, SOT-23-5",
+)
+
+LMV358 = offline_part(
+    generic_name="LMV358",
+    footprint="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+    pins={1: ("OUTA", "output", 1), 2: ("INA-", "input", 1), 3: ("INA+", "input", 1),
+          5: ("INB+", "input", 2), 6: ("INB-", "input", 2), 7: ("OUTB", "output", 2),
+          4: ("V-", "power_in", 3), 8: ("V+", "power_in", 3)},
+    category="Amplifier",
+    symbol="Amplifier_Operational:LMV358",
+    package="SOIC-8",
+    mpn="LMV358IDR",  # SOIC-8 (D); IDGKR is the VSSOP-8 part
+    description="Dual rail-to-rail op-amp (units A, B and power)",
+)
+
+FDN340P = offline_part(
+    generic_name="FDN340P",
+    footprint="Package_TO_SOT_SMD:SOT-23",
+    pins={1: ("G", "input"), 2: ("S", "passive"), 3: ("D", "passive")},
+    category="MOSFET",
+    symbol="Transistor_FET:FDN340P",
+    package="SOT-23",
+    mpn="FDN340P",
+    description="P-channel MOSFET -20 V 2 A, SOT-23",
+)
+
+USB_B_THT = offline_part(
+    generic_name="USB_B",
+    footprint="Connector_USB:USB_B_OST_USB-B1HSxx_Horizontal",
+    pins={1: ("VBUS", "power_out"), 2: ("D-", "bidirectional"), 3: ("D+", "bidirectional"), 4: ("GND", "power_out"),
+          "SH": ("SHIELD", "passive")},
+    category="Connector",
+    symbol="Connector:USB_B",
+    package="USB-B THT",
+    mpn="USB-B1HSB6",
+    description="USB 2.0 type-B receptacle, through hole",
+)
+
+BARREL_JACK = offline_part(
+    generic_name="DC_JACK",
+    footprint="Connector_BarrelJack:BarrelJack_Horizontal",
+    pins={1: ("TIP", "passive"), 2: ("SLEEVE", "passive"), 3: ("SWITCH", "passive")},
+    category="Connector",
+    symbol="Connector:Barrel_Jack_Switch",
+    package="Barrel jack THT",
+    mpn="PJ-102AH",
+    description="2.1 mm DC barrel jack, through hole",
+)
+
+POLYFUSE_1206 = offline_part(
+    generic_name="POLYFUSE_500MA",
+    footprint="Fuse:Fuse_1206_3216Metric",
+    pins={1: ("1", "passive"), 2: ("2", "passive")},
+    category="Fuse",
+    symbol="Device:Polyfuse",
+    package="1206",
+    mpn="MF-MSMF050-2",
+    description="Resettable fuse 500 mA hold, 1206",
+)
+
+RESONATOR_16M = offline_part(
+    generic_name="RESONATOR_16MHZ",
+    footprint="Crystal:Resonator_SMD_Murata_CSTxExxV-3Pin_3.0x1.1mm",
+    pins={1: ("1", "passive"), 2: ("GND", "passive"), 3: ("3", "passive")},
+    category="Crystal",
+    symbol="Device:Resonator",
+    package="CSTCE",
+    mpn="CSTCE16M0V53-R0",
+    description="16 MHz ceramic resonator with built-in load capacitors",
+)
+
+XTAL_16M = offline_part(
+    generic_name="XTAL_16MHZ",
+    footprint="Crystal:Crystal_SMD_5032-2Pin_5.0x3.2mm",
+    pins={1: ("1", "passive"), 2: ("2", "passive")},
+    category="Crystal",
+    symbol="Device:Crystal",
+    package="5032",
+    mpn="ABM3-16.000MHZ-B2-T",
+    description="16 MHz crystal, 5.0x3.2 mm",
+)
+
+VARISTOR_0603 = offline_part(
+    generic_name="VARISTOR_5V5",
+    footprint="Resistor_SMD:R_0603_1608Metric",
+    pins={1: ("1", "passive"), 2: ("2", "passive")},
+    category="Varistor",
+    symbol="Device:Varistor",
+    package="0603",
+    mpn="CG0603MLC-05E",
+    description="5.5 V ESD varistor, 0603",
+)
+
+R_PACK4 = lambda name, ohms="10k": offline_part(  # noqa: E731 - same style as the other passives
+    generic_name=name,
+    footprint="Resistor_SMD:R_Array_Convex_4x0603",
+    pins={i: (f"R{(i if i <= 4 else 9 - i)}.{1 if i <= 4 else 2}", "passive") for i in range(1, 9)},
+    category="Resistor",
+    symbol="Device:R_Pack04",
+    package="4x0603",
+    description=f"Resistor array 4x {ohms}, convex 4x0603",
+)
+
+DIODE_SMA = offline_part(
+    generic_name="DIODE_M7",
+    footprint="Diode_SMD:D_SMA",
+    pins={1: ("K", "passive"), 2: ("A", "passive")},
+    category="Diode",
+    symbol="Device:D",
+    package="SMA",
+    mpn="M7",
+    description="1 A 1000 V rectifier, SMA",
+)
+
+CP_ELEC_47U = lambda name: offline_part(  # noqa: E731
+    generic_name=name,
+    footprint="Capacitor_SMD:CP_Elec_6.3x5.8",
+    pins={1: ("+", "passive"), 2: ("-", "passive")},
+    category="Capacitor",
+    symbol="Device:C_Polarized",
+    package="6.3x5.8",
+    description="Aluminium electrolytic 47uF 25V",
+)
+
+HEADER_2x03 = offline_part(
+    generic_name="ICSP_2x03",
+    footprint="Connector_PinHeader_2.54mm:PinHeader_2x03_P2.54mm_Vertical",
+    pins={i: (str(i), "passive") for i in range(1, 7)},
+    category="Connector",
+    symbol="Connector_Generic:Conn_02x03_Odd_Even",
+    package="PinHeader",
+    description="2x3 ICSP header",
+)
+
+
+def socket_1xn(n: int) -> dict:
+    return offline_part(
+        generic_name=f"SOCKET_1x{n:02d}",
+        footprint=f"Connector_PinSocket_2.54mm:PinSocket_1x{n:02d}_P2.54mm_Vertical",
+        pins={i: (str(i), "passive") for i in range(1, n + 1)},
+        category="Connector",
+        symbol=f"Connector_Generic:Conn_01x{n:02d}",
+        package="PinSocket",
+        description=f"1x{n} female header (shield connector)",
+    )
 
 
 def mk_component(name: str, data: dict):

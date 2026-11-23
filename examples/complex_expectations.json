@@ -1,0 +1,14 @@
+{
+  "schema": "openhac.complex_example_expectations.v1",
+  "notes": "Named rule IDs that may intentionally fail under fabrication for complex examples. Empty list means expect clean compile when catalogs/tools available.",
+  "examples": {
+    "complex_esp32c3_usb_node": [],
+    "complex_rs485_node": [],
+    "complex_bess_plant_controller": ["PWR-022", "THM-002"],
+    "complex_grid_edge_rtu": ["PWR-022"],
+    "golden_10a_rail": [],
+    "golden_ldo_thermal_fail": ["THM-001"],
+    "golden_230vac_isolated": [],
+    "golden_usb_diffpair": []
+  }
+}

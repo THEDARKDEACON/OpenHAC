@@ -314,6 +314,9 @@ def build_board() -> Board:
     board.declare_copper_pour_intent(usb.gnd, layer="B.Cu", purpose="ground")
     # Skip fixed mounting-hole footprints: absolute coords collide under autosize.
 
+    # PWR-022: current budgets drive IPC-2221 trace widths and fabrication gates.
+    board.set_net_current("VBUS_5V", 0.5, note="USB 2.0 port limit")
+    board.set_net_current("3V3", 0.5, note="ESP32 Wi-Fi TX peak ~350 mA + peripherals")
     return board
 
 

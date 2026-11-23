@@ -866,9 +866,11 @@ def build_board() -> Board:
     plcc.cluster_with(plc)
     xtal.cluster_with(plc)
     pwr_c.cluster_with(pwr_mcu)
+    cc.cluster_with(usb)
+    # Flatten power chain onto Batt48VIn (compiler also flattens nested cluster_with).
     pdn.cluster_with(batt)
-    b12.cluster_with(pdn)
-    b5.cluster_with(b12)
+    b12.cluster_with(batt)
+    b5.cluster_with(batt)
     senses.cluster_with(agnd)
     pwr_sens.cluster_with(pwr_mcu)
 

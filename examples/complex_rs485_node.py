@@ -277,6 +277,9 @@ def build_board() -> Board:
     board.constrain_distance_min(mcu, phy, min_distance_mm=8.0)
     board.declare_copper_pour_intent(usb.gnd, layer="F.Cu", purpose="ground")
     board.declare_copper_pour_intent(usb.gnd, layer="B.Cu", purpose="ground")
+    # PWR-022: current budgets drive IPC-2221 trace widths and fabrication gates.
+    board.set_net_current("VBUS_5V", 0.5, note="USB 2.0 port limit")
+    board.set_net_current("3V3", 0.3, note="MCU + RS-485 transceiver + peripherals")
     return board
 
 

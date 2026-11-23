@@ -314,6 +314,9 @@ def build_board() -> Board:
 
     board.declare_copper_pour_intent(usb.gnd, layer="F.Cu", purpose="ground")
     board.declare_copper_pour_intent(usb.gnd, layer="B.Cu", purpose="ground")
+    # PWR-022: current budgets drive IPC-2221 trace widths and fabrication gates.
+    board.set_net_current("VBUS_5V", 0.5, note="USB 2.0 port limit")
+    board.set_net_current("3V3", 0.3, note="STM32 + CAN transceiver logic side + peripherals")
     return board
 
 
