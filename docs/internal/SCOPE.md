@@ -1,6 +1,6 @@
 # OpenHaC — product scope (capability tiers)
 
-This document (**STR-001**) states what the toolchain aims to do today versus what is explicitly out of scope. It complements the Phase-1 gap list in [PRODUCTION_READINESS_SPEC.md](./PRODUCTION_READINESS_SPEC.md), the Phase-2 fabrication contract in [FABRICATION_READINESS_SPEC.md](./FABRICATION_READINESS_SPEC.md), progressive advanced-board work in [ADVANCED_BOARD_CAPABILITIES_SPEC.md](./ADVANCED_BOARD_CAPABILITIES_SPEC.md) (**ABC-***), schematic stamp in [SCHEMATIC_SIGN_OFF_SPEC.md](./SCHEMATIC_SIGN_OFF_SPEC.md) (**SSO-***), analog physics gate in [SPICE_SIGN_OFF_SPEC.md](./SPICE_SIGN_OFF_SPEC.md) (**SPS-***), live KiCad artwork overlay in [LIVE_KICAD_SPEC.md](./LIVE_KICAD_SPEC.md) (**LIVE-***), catalog depth / 3D pointers / SPICE operator follow-on in [CATALOG_DEPTH_SPEC.md](./CATALOG_DEPTH_SPEC.md) (**CAT-***, **3D-***, **SPS-05x**), operator workflow gates in [WORKFLOW_GATES_SPEC.md](./WORKFLOW_GATES_SPEC.md) (**ECO-***, **LOCK-***, **MFG-010**, **PWR-010**, **PIN-001**, **VAR-001**, **LIVE-010**, **PLC-001**, **TST-001**, **GLD-001**), and the component-agnostic library contract in [COMPONENT_AGNOSTIC_SPEC.md](./COMPONENT_AGNOSTIC_SPEC.md) (**UNF-***).
+This document (**STR-001**) states what the toolchain aims to do today versus what is explicitly out of scope. It complements the Phase-1 gap list in [PRODUCTION_READINESS_SPEC.md](./PRODUCTION_READINESS_SPEC.md), the Phase-2 fabrication contract in [FABRICATION_READINESS_SPEC.md](./FABRICATION_READINESS_SPEC.md), progressive advanced-board work in [ADVANCED_BOARD_CAPABILITIES_SPEC.md](./ADVANCED_BOARD_CAPABILITIES_SPEC.md) (**ABC-***), schematic stamp in [SCHEMATIC_SIGN_OFF_SPEC.md](./SCHEMATIC_SIGN_OFF_SPEC.md) (**SSO-***), analog physics gate in [SPICE_SIGN_OFF_SPEC.md](./SPICE_SIGN_OFF_SPEC.md) (**SPS-***), live KiCad artwork overlay in [LIVE_KICAD_SPEC.md](./LIVE_KICAD_SPEC.md) (**LIVE-***), catalog depth / 3D pointers / SPICE operator follow-on in [CATALOG_DEPTH_SPEC.md](./CATALOG_DEPTH_SPEC.md) (**CAT-***, **3D-***, **SPS-05x**), operator workflow gates in [WORKFLOW_GATES_SPEC.md](./WORKFLOW_GATES_SPEC.md) (**ECO-***, **LOCK-***, **MFG-010**, **PWR-010**, **PIN-001**, **VAR-001**, **LIVE-010**, **PLC-001**, **TST-001**, **GLD-001**), the component-agnostic library contract in [COMPONENT_AGNOSTIC_SPEC.md](./COMPONENT_AGNOSTIC_SPEC.md) (**UNF-***), and the place–route operator follow-on in [PLACE_ROUTE_OPERATOR_SPEC.md](./PLACE_ROUTE_OPERATOR_SPEC.md) (**PRO-***).
 
 ## Compile goals
 
@@ -23,9 +23,10 @@ This document (**STR-001**) states what the toolchain aims to do today versus wh
 
 ## Tier B — KiCad PCB & placement
 
-- **`.kicad_pcb`**: board outline, **footprint instances**, **pad ↔ net** assignment for ratsnest, **Z3** module-level placement hints.
+- **`.kicad_pcb`**: board outline, **footprint instances**, **pad ↔ net** assignment for ratsnest, affinity / optional **Z3** module-level placement (**PRO-030…032** edge/keepout/satellites).
 - Requires **KiCad Python (`pcbnew`)** and on-disk **`*.pretty`** libraries (`KICAD8_FOOTPRINT_DIR` / install paths).
 - Fabrication mode requires footprint presence and pad↔pin parity (**FAB-002**, **FAB-003**, **FAB-020**).
+- **Autorouting** (Tier C): FreeRouting is **assistive**. Prefer locking critical nets and autorouting leftovers only ([PLACE_ROUTE_OPERATOR_SPEC.md](./PLACE_ROUTE_OPERATOR_SPEC.md) **PRO-001…003**) — do not treat FR as SI/EMC sign-off (**PCB-007**).
 
 ## Tier C — KiCad ecosystem & fabrication handoff
 

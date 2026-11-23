@@ -342,7 +342,7 @@ flowchart LR
 | **Current state** | [`Board.export_webview`](../../openhac/core/board.py), [`openhac/webview/`](../../openhac/webview/), IR export, CLI `--webview`. |
 | **Target state** | **Sep 2026 retarget:** deprecate Cytoscape `--webview` / `Board.export_webview`; Hardware IR JSON may remain as a machine dump; human preview is KiCad SVG (**SSO-012**); ERC stays `kicad-cli sch erc` (**SSO-040**). |
 | **Acceptance criteria** | SCOPE / USER_GUIDE no longer call Cytoscape primary review; preview path is KiCad SVG (**SSO-012**). IR JSON dump optional. |
-| **Approach** | Deprecate exporter; keep IR JSON if useful. Live contract: [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md#audit-follow-on-job-spec-sep-2026). |
+| **Approach** | Deprecate exporter; keep IR JSON if useful. Live contract: [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_HISTORY.md#audit-follow-on-job-spec-sep-2026). |
 
 ### FAB-042 — Stable public API boundary
 

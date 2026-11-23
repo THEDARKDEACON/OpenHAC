@@ -1,25 +1,69 @@
 # OpenHaC v2 — Open Hardware-as-Code
 
-OpenHaC is a strongly-typed **Hardware Description Language (HDL)** and **compiler pipeline** in Python that turns declarative hardware code into **Circuit Intermediate Representation (CIR)**, physical **KiCad PCB layouts**, verified **schematics**, **BOMs**, **KiCad 8/9 custom DRC rules**, **SPICE decks**, and **FPGA/SoC physical constraints** — no GUI or manual EDA intervention required.
+OpenHaC is a strongly-typed **Hardware Description Language (HDL)** and **compiler pipeline** in Python that turns declarative hardware code into **Circuit Intermediate Representation (CIR)**, physical **KiCad PCB layouts**, verified **schematics**, **BOMs**, **KiCad 8/9 custom DRC rules**, **SPICE decks**, and **FPGA/SoC physical constraints**. Netlist, BOM, catalog resolution, rule checks and the KiCad project are automated; PCB placement is a module-level floorplan and routing uses FreeRouting when installed, so expect to finish and review layout in KiCad.
 
 ## Outputs & Capabilities
 
-- **Circuit Intermediate Representation (CIR)** — Immutable, hermetic hardware DAG (`CircuitIR`, `ComponentNode`, `NetNode`, `ConstraintNode`) ensuring thread-safe, deterministic compilation.
+- **Circuit Intermediate Representation (CIR)** — Frozen design graph (`CircuitIR`, `ComponentNode`, `NetNode`, `ConstraintNode`) elaborated once per compile. Connectivity ERC, the netlist, the BOM and the PCB-completeness gate all read it; elaboration fails on duplicate reference designators or two nets sharing a name. Per-design state is scoped to a `DesignContext` (use one per thread).
 - **Strongly-Typed Protocols & ERC** — Directional types (`Input`, `Output`, `InOut`, `OpenDrain`), protocols (`I2C`, `SPI`, `UART`, `SWD`, `JTAG`), electrical domains (`PowerDomain`, `DigitalDomain`, `AnalogDomain`, `DifferentialPair`), and static Electrical Rules Checking (`ERC-001` driver contention, `ERC-002` floating inputs, `ERC-003` domain mismatch).
 - **Generative Passive Synthesis** — Standard IEC 60063 decade solvers (E6/E12/E24/E96) for optimal resistor dividers, RC/LC filters, and synchronous buck converter passives (`VoltageDividerModule`, `RCLowPassFilterModule`).
 - **First-Class Physical Constraints** — `@constraint` engine with first-class `DifferentialPairConstraint`, `ClearanceConstraint`, `TraceWidthConstraint`, and `KeepoutConstraint` compiled directly into KiCad 8/9/10 custom DRC text rules (`.kicad_dru`) and FreeRouting DSN rules.
 - **FPGA & Digital HDL Co-Design** — Verilog / SystemVerilog RTL port parsing and automated physical constraint synthesis for AMD/Xilinx Vivado (`.xdc`), Gowin EDA (`.cst`), Lattice Radiant (`.pdc`), and Intel Quartus Prime (`.qsf`).
 - **`.net` / `.csv`** — Netlist and BOM (LCSC-oriented fields when available).
-- **`.kicad_pcb`** — Automated component placement, pad nets, and optional FreeRouting autoroute.
-- **`.kicad_sch` / `.kicad_pro`** — Schematic + project (off by default under `--production`; required under `--schematic-signoff`). Symbol XY uses connectivity-aware **affinity** packing (**SSO-032…036**); fanout follows **SSO-022** (labels vs short wires); nearby passives / decoupling get local wires (**SSO-023**). See [SCHEMATIC_SIGN_OFF_SPEC.md](docs/internal/SCHEMATIC_SIGN_OFF_SPEC.md).
+- **`.kicad_pcb`** — Module-level placement (floorplan), pad nets, and FreeRouting autoroute when installed (otherwise the board is left unrouted, never filled with placeholder tracks). The compile fails if any netlist part is missing from the board (`--allow-incomplete-pcb` to accept a partial board).
+- **`.kicad_sch` / `.kicad_pro`** — Schematic + project (off by default under `--production`; required under `--schematic-signoff`). Symbols are placed from their real library geometry (ICs with their passives attached, signal-flow columns, smallest landscape sheet) and the result is scored for readability; fanout follows **SSO-022** (labels vs short wires); nearby passives / decoupling get local wires (**SSO-023**). See [SCHEMATIC_SIGN_OFF_SPEC.md](docs/internal/SCHEMATIC_SIGN_OFF_SPEC.md).
 - **`.cir`** — SPICE decks from `Board.simulate()` or `openhac compile --run-ngspice` / `--spice-signoff`. With `--spice-signoff`, fail-closed Kirchhoff + vendor/physics models + ngspice OP windows ([SPICE_SIGN_OFF_SPEC.md](docs/internal/SPICE_SIGN_OFF_SPEC.md)).
-- **Fab bundle** — Gerbers / drill / position via `openhac export fab` (after a successful PCB).
+- **Fab bundle** — Gerbers / drill / position via `openhac export fab` (after a successful PCB); `openhac export check` says whether each fab and assembler profile can take it.
 - **`.dsn`** — Specctra for FreeRouting. Compile writes one; after KiCad placement edits use `openhac export dsn` so IPC widths are not flattened to 0.2 mm.
 
-**Docs:** [USER_GUIDE.md](docs/USER_GUIDE.md), [API_REFERENCE.md](docs/API_REFERENCE.md), [3D_MODELS_AND_FOOTPRINTS.md](docs/3D_MODELS_AND_FOOTPRINTS.md).
-**Internal/Spec:** [SCOPE.md](docs/internal/SCOPE.md), [IMPLEMENTATION_STATUS.md](docs/internal/IMPLEMENTATION_STATUS.md), [FABRICATION_READINESS_SPEC.md](docs/internal/FABRICATION_READINESS_SPEC.md) (Phase-2 code→fab gates), [SCHEMATIC_SIGN_OFF_SPEC.md](docs/internal/SCHEMATIC_SIGN_OFF_SPEC.md) (EE-stamped `.kicad_sch`), [SPICE_SIGN_OFF_SPEC.md](docs/internal/SPICE_SIGN_OFF_SPEC.md) (physics-correct analog simulate), [CATALOG_DEPTH_SPEC.md](docs/internal/CATALOG_DEPTH_SPEC.md) (catalog depth / 3D pointers / SPICE operator), [PRODUCTION_VALIDATION.md](docs/internal/PRODUCTION_VALIDATION.md) (ERC→DRC→Gerbers matrix).
+### What is modelled, checked, or only declared
 
-Autorouting is **assistive** (not a substitute for HS/EMC review). See SCOPE for **PCB-007** / differential-pair notes.
+Generated from [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) by `python scripts/sync_capability_matrix.py` (CI runs it with `--check`).
+
+<!-- capability-matrix:start -->
+| Capability | Status | Notes |
+|---|---|---|
+| Gerbers / Excellon / POS / BOM | modelled | `export_fab` |
+| Netlist ↔ PCB completeness | checked | `phase_pcb_parity`: every physical, non-DNP netlist part must be on the `.kicad_pcb`; fails the compile unless `--allow-incomplete-pcb` |
+| Part selection (parametric search) | modelled | numeric value equality, package as a whole token, voltage/power/current ratings never relaxed; unverifiable constraints reported. No vendor-specific fallback parts |
+| Pin wiring in stdlib modules | modelled | by pin role from the selected part's pinout (`openhac.core.pin_roles`); missing names raise unless `pin_map=` is given |
+| Footprint / pinout guessing | absent (by design) | no footprint from pin count, no pin functions from package, no 8-pin default; implicit pins opt-in (`OPENHAC_ALLOW_IMPLICIT_PINS=1`) |
+| Assembler output | modelled | profiles as data: `jlc`, `generic` (MPN), or your own JSON (`--assembler path.json`) |
+| Fab rules | modelled | bundled or user fab profile JSON; unknown profile is an error |
+| Duplicate refdes / same-name nets | checked | elaboration fails (`NetlistIntegrityError`) instead of dropping one |
+| Autorouting | modelled | FreeRouting when installed; otherwise the board is left **unrouted** (no fake tracks) |
+| Component placement | modelled | module-level floorplan (affinity pack / Z3); not component-level optimisation |
+| IPC-356 / ODB++ | modelled | best-effort via kicad-cli when present |
+| JLC CPL rotation offsets | modelled | footprint table + YAML override |
+| Fiducials / panel | declared-only | `Board.add_fiducials` intent |
+| IPC-2221 external/internal width | modelled | `ipc2221_width_mm` |
+| Via ampacity | modelled | `vias_required` |
+| Power-net current required (fab) | checked | PWR-022 |
+| Routed geometry ampacity DRC | checked | best-effort when pcbnew present |
+| High-current pours | modelled | from ElectricalContext currents |
+| Regulator dissipation | modelled | `ldo_dissipation_w` / buck helpers |
+| Junction temperature (θJA) | checked | THM-001/002 |
+| Thermal vias | declared-only | intent list |
+| Controlled impedance | modelled | closed-form, quasi-static: microstrip (Hammerstad–Jensen), stripline (Wheeler), CPW/GCPW (exact elliptic); unreachable targets raise. Not EM-verified |
+| Diff-pair geometry | modelled | IPC-2141A edge-coupled microstrip approximation (±10%); confirm with fab stackup tool |
+| Diff-pair routing | declared-only | width/gap/skew recorded; router honour not guaranteed |
+| EM field solve (S-params) | absent | no OpenEMS/FDTD integration |
+| Decoupling distance | checked | SIG-012 when positions present |
+| Decoupling / crystal load caps present | checked | from IR pin types and symbols (blocking in fabrication) |
+| Creepage / clearance tables | modelled | HV-001/002 DRU emission |
+| Connectivity ERC (ERC-001/003) | checked | on the frozen CircuitIR; ERC-003 compares net voltage to pin domains and catalog voltage ratings |
+| SPICE netlist + ngspice OP | modelled | sign-off gates |
+| SPICE AC/tran validation | checked | parsers present; probe kinds optional |
+| Monte Carlo / corners | modelled | temp sweep + MC scales (SPS-056) |
+| Auto per-pin decoupling instantiate | declared-only | intents via CTX-002 |
+| I2C pull-up solver | modelled | CTX-003 |
+| Design report | modelled | DOC-001 markdown |
+<!-- capability-matrix:end -->
+
+**Docs:** [USER_GUIDE.md](docs/USER_GUIDE.md), [WORKFLOW_SKIDL_ERA.md](docs/WORKFLOW_SKIDL_ERA.md) (place → lock critical → FR leftovers), [API_REFERENCE.md](docs/API_REFERENCE.md), [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) (modelled / checked / declared-only), [3D_MODELS_AND_FOOTPRINTS.md](docs/3D_MODELS_AND_FOOTPRINTS.md).
+**Internal/Spec:** [SCOPE.md](docs/internal/SCOPE.md), [IMPLEMENTATION_STATUS.md](docs/internal/IMPLEMENTATION_STATUS.md), [FABRICATION_READINESS_SPEC.md](docs/internal/FABRICATION_READINESS_SPEC.md) (Phase-2 code→fab gates), [SCHEMATIC_SIGN_OFF_SPEC.md](docs/internal/SCHEMATIC_SIGN_OFF_SPEC.md) (EE-stamped `.kicad_sch`), [PLACE_ROUTE_OPERATOR_SPEC.md](docs/internal/PLACE_ROUTE_OPERATOR_SPEC.md) (lock critical nets → FR leftovers → PCB place upgrades, **PRO-***), [SPICE_SIGN_OFF_SPEC.md](docs/internal/SPICE_SIGN_OFF_SPEC.md) (physics-correct analog simulate), [CATALOG_DEPTH_SPEC.md](docs/internal/CATALOG_DEPTH_SPEC.md) (catalog depth / 3D pointers / SPICE operator), [PRODUCTION_VALIDATION.md](docs/internal/PRODUCTION_VALIDATION.md) (ERC→DRC→Gerbers matrix).
+
+Autorouting is **assistive** (not a substitute for HS/EMC review). Lock critical nets with `declare_no_autoroute_net` / `declare_net_route_role`; FreeRouting still routes other nets (**PRO-001…003**). See [WORKFLOW_SKIDL_ERA.md](docs/WORKFLOW_SKIDL_ERA.md) and SCOPE for **PCB-007**.
 Compilation is isolated and thread-safe via `with DesignContext():`, with native Circuit Intermediate Representation (`CircuitIR`) acting as the hermetic single source of truth.
 
 ---
@@ -77,7 +121,7 @@ Runtime deps: **`requirements.txt`**. Package metadata / extras: **`pyproject.to
 | `OPENHAC_NO_BUNDLED_CATALOG_OVERLAYS` | `1` = do not merge bundled `package_catalog_overlays/*.json` (use your own overlays only) |
 | `OPENHAC_PRODUCTION_SCHEMATIC` | `1` = keep schematic export when using `--production` (default off) |
 | `OPENHAC_SCHEMATIC_SIGNOFF` | `1` = same as CLI `--schematic-signoff` (export + KiCad ERC + SSO gates) |
-| `OPENHAC_SCHEMATIC_PLACE` | Schematic **symbol XY** placer only (**SSO-032…036**): `affinity` (connectivity-aware; default after goldens) or `columns` (legacy module-column escape, one release). Does **not** change SSO-022 fanout/labels, PCB place, or electrical SoT. |
+| `OPENHAC_SCHEMATIC_PLACE` | Schematic **symbol XY** placer only: `structured` (default: real symbol geometry, passives clustered on their IC's pins, decoupling caps in a row beside the IC they serve, modules in signal-flow columns sized for a landscape sheet), `affinity` or `columns` (earlier placers). Does **not** change SSO-022 fanout/labels, PCB place, or electrical SoT. |
 | `OPENHAC_SCHEMATIC_PASSIVE_WIRES` | `0` = disable **SSO-023** short wires from nearby passives / decoupling caps (default on). |
 | `OPENHAC_SCHEMATIC_PASSIVE_WIRE_MM` | Max pin-to-pin distance (mm) for SSO-023 local wires (default `45.72`). |
 | `OPENHAC_SPICE_SIGNOFF` | `1` = same as CLI `--spice-signoff` (Kirchhoff deck + ngspice + probes/benches) |
@@ -117,6 +161,10 @@ export FREEROUTING_JAR=/path/to/freerouting.jar
 
 ```bash
 openhac export fab my_board.kicad_pcb -o ./gerbers --zip
+
+# Can it be ordered? Fab files + every fab profile + every assembler profile (exit 1 on failure)
+openhac export check my_board.kicad_pcb -o ./order-check
+openhac export check my_board.kicad_pcb -o ./order-check --fab jlc --assembler jlc
 
 # After moving footprints in KiCad: re-export DSN with IPC widths (does not re-place)
 openhac export dsn my_board.kicad_pcb
@@ -160,7 +208,9 @@ Additional boards (not all in the default `--production` matrix):
 | `complex_grid_edge_rtu.py` | Catalog from `complex_grid_edge_rtu.openhac.json` (not `_offline_parts`) |
 | `complex_bess_plant_controller.py` | BESS plant controller; optional `complex_bess_plant_controller.openhac.json` |
 | `complex_cea_farm_controller.py` | CEA / farm controller |
-| `complex_zx7_400mini_welder.py` | Multi-sheet ZX7-400MINI LCD welder interconnect (affinity + SSO-023 smoke) |
+| `complex_rp2040_minimal.py` | Raspberry Pi's published RP2040 minimal design (QFN-56 0.4 mm on 2 layers, 12 supply decoupling caps, QSPI flash, 12 MHz crystal, USB FS, all 30 GPIOs to headers, multi-sheet). The limit-test board: it compiles hands-off with 0 DRC/ERC/schematic errors but routes only partially (about 60 connections left unrouted) |
+| `complex_uno_r3.py` | UNO R3-class board after the published open-hardware design: ATmega328P (DIP-28) plus ATmega16U2 (QFN-32) USB bridge, USB-B and barrel jack on the left edge, shield headers top and bottom, op-amp power switch, resistor packs, the declared 68.58 x 53.34 mm outline and UNO mounting holes, 2 layers. Places all 48 parts inside the real outline with 0 DRC and ERC errors; shield headers pinned at the exact UNO positions; routing leaves 7-17 connections open (varies per FreeRouting run) |
+| `complex_zx7_400mini_welder.py` | Multi-sheet ZX7-400MINI LCD welder interconnect (structured placement + SSO-023 smoke) |
 
 See the “Complex multi-IC boards” section in PRODUCTION_VALIDATION.md.
 
@@ -212,7 +262,8 @@ Schematic **symbol XY** is separate from PCB place and from electrical SoT:
 
 | Knob | Default | Role |
 |------|---------|------|
-| `OPENHAC_SCHEMATIC_PLACE` | `affinity` | Connectivity-aware packing (**SSO-032…036**). Use `columns` for the legacy module-column escape. |
+| `OPENHAC_SCHEMATIC_PLACE` | `structured` | Geometry-aware placement: anchors (ICs, connectors) with their 2-pin parts attached to the pin they serve, reference/value on a pin-free side, power symbols pointing away from the body. `affinity` / `columns` select the earlier placers. |
+| `OPENHAC_SCHEMATIC_BLOCK_PLACE` | `graph` | How module blocks are arranged on a sheet: `graph` (by connections; connectors on the left/right edge) or `columns` (fixed flow columns). |
 | `OPENHAC_SCHEMATIC_PASSIVE_WIRES` | on | Short ortho / L wires from nearby 2-pin passives and decoupling caps to an IC (**SSO-023**). Set `0` for SSO-022 labels-only. |
 | `OPENHAC_SCHEMATIC_PASSIVE_WIRE_MM` | `45.72` | Max pin-to-pin distance (mm) for SSO-023. |
 | `OPENHAC_SCHEMATIC_MULTI_SHEET` | auto (≥25 parts) | Force multi-sheet with `=1`, or single-sheet with `OPENHAC_SCHEMATIC_SINGLE_SHEET=1`. |
@@ -222,17 +273,19 @@ Fanout policy (**SSO-022**) is unchanged: fanout ≥ 3 → net labels (ICs keep 
 Smoke (netlist + schematic, no PCB):
 
 ```bash
-# RS-485 node (A4 affinity + passive wires)
-OPENHAC_NO_NETWORK=1 OPENHAC_SCHEMATIC_PLACE=affinity \
+# RS-485 node (structured placement + passive wires)
+OPENHAC_NO_NETWORK=1 \
   openhac compile examples/complex_rs485_node.py --name rs485 -o /tmp/openhac_rs485 --skip-layout
 
 # ZX7 welder (multi-sheet)
-OPENHAC_NO_NETWORK=1 OPENHAC_SCHEMATIC_MULTI_SHEET=1 OPENHAC_SCHEMATIC_PLACE=affinity \
+OPENHAC_NO_NETWORK=1 OPENHAC_SCHEMATIC_MULTI_SHEET=1 \
   openhac compile examples/complex_zx7_400mini_welder.py --name zx7_400mini_welder \
   --target-kicad 10 --compile-goal handoff --no-route --skip-layout -o /tmp/openhac_zx7
 ```
 
 Spec: [SCHEMATIC_SIGN_OFF_SPEC.md](docs/internal/SCHEMATIC_SIGN_OFF_SPEC.md). Guide: [USER_GUIDE.md](docs/USER_GUIDE.md).
+
+**PCB place / FreeRouting operator path (job spec):** lock critical nets and autoroute leftovers; first-pass edge connectors + keepout obstacles — [PLACE_ROUTE_OPERATOR_SPEC.md](docs/internal/PLACE_ROUTE_OPERATOR_SPEC.md) (**PRO-***). FreeRouting remains assistive, not SI/EMC sign-off.
 
 ---
 
@@ -245,7 +298,7 @@ Run `openhac compile --help` for the full list. Common flags:
 | `script` | Path to the hardware `.py` file (required). |
 | `-o`, `--output-dir` | Directory for netlist, BOM, PCB, manifest, schematic, project. |
 | `--name` | Project basename (default: script stem). |
-| `--no-route`, `--no-autoroute`, `--skip-autoroute` | Same behavior: skip FreeRouting / autorouter. PCB placement still runs (unless `--skip-layout`) and writes `{name}.dsn` with IPC-2152 widths for KiCad or an external router. |
+| `--no-route`, `--no-autoroute`, `--skip-autoroute` | Same behavior: skip FreeRouting / autorouter. PCB placement still runs (unless `--skip-layout`) and writes `{name}.dsn` with IPC-2221 current widths for KiCad or an external router. |
 | `--freerouting-gui` | Show the FreeRouting Java GUI while routing (default is headless). Same as `OPENHAC_FREEROUTING_GUI=1`. |
 | `--no-freerouting-gui` | Force headless FreeRouting for this run (overrides `.env`). |
 | `--skip-layout` | Skip `pcbnew` PCB generation and autoroute (sets `OPENHAC_SKIP_LAYOUT=1` for the run). |
@@ -279,11 +332,12 @@ Run `openhac compile --help` for the full list. Common flags:
 
 **Environment (not on the CLI):** placement (`OPENHAC_PLACEMENT_*`), PCB overlap checks (`OPENHAC_PCB_CHECK_FP_OVERLAP`, `OPENHAC_FP_OVERLAP_CLEARANCE_MM`), strict pin↔pad (`OPENHAC_STRICT_FOOTPRINT_PIN_PAD`), schematic spacing / embed (`OPENHAC_SCHEMATIC_*`), FreeRouting timeout (`OPENHAC_FREEROUTING_TIMEOUT_S`). See **`.env.example`**. Compile also writes **`*.openhac-pin-pad-report.json`** (preflight pin keys vs `.kicad_mod` pads) when layout runs.
 
-Schematic readability defaults (see **Schematics** above for affinity / SSO-023):
+Schematic readability defaults (see **Schematics** above for placement / SSO-023):
 
 - **Multi-sheet**: auto-enabled when part count ≥ `OPENHAC_SCHEMATIC_MULTI_SHEET_MIN_PARTS` (default 25). Force on with `OPENHAC_SCHEMATIC_MULTI_SHEET=1`, or force single-sheet with `OPENHAC_SCHEMATIC_SINGLE_SHEET=1`.
 - **Strict schematic pinout**: set `OPENHAC_SCHEMATIC_STRICT=1` (or `--schematic-strict`) to block implicit pins (recommended for documentation builds).
-- **Affinity / columns**: `OPENHAC_SCHEMATIC_PLACE=affinity` (default) or `columns`.
+- **Placement**: `OPENHAC_SCHEMATIC_PLACE=structured` (default), `affinity` or `columns`.
+- **Readability is measured**: `openhac.schematic.quality.assess_schematic(path)` counts overlapping text, symbols, text over symbols, wires through symbols and off-frame parts; `scripts/benchmark.py` reports it per board.
 - **Passive local wires**: on by default; `OPENHAC_SCHEMATIC_PASSIVE_WIRES=0` restores labels-only.
 
 Auto board sizing (when `Board(size_mm=None)`):
@@ -295,6 +349,11 @@ Auto board sizing (when `Board(size_mm=None)`):
   - `OPENHAC_AUTO_BOARD_MARGIN_FACTOR`: default `1.15`
   - `OPENHAC_AUTO_BOARD_MIN_EDGE_MARGIN_MM`: default `5.0`
   - `OPENHAC_PLACEMENT_FP_GAP_MM`: gap between packed footprints (default `1.0`)
+  - `OPENHAC_PCB_GLOBAL_PLACE`: place every footprint from its connections (positions and rotations, connectors on the board edge, room reserved beside IC pins) instead of shelf-packing parts inside module rectangles (default `1`; boards with an artwork overlay, or with keepouts / mounting holes and no declared outline, keep the module floorplan)
+  - `OPENHAC_SOURCING`: fill missing LCSC codes before the BOM is written, from evidence only (code on the part, catalog MPN, catalog value + package + voltage rating for generic chip passives, or an exact-MPN JLC search when network is allowed); MPN/footprint package mismatches are refused; decisions in `<project>.openhac-sourcing.json` (default `1`)
+  - `Board.place_at(part, x_mm, y_mm, rotation_deg)`: pin a footprint to board coordinates on a declared outline (shield headers, enclosure connectors); it is locked and placement works around it
+  - `OPENHAC_PCB_FIXED_OUTLINE`: treat a declared `Board(size_mm=...)` as the real outline: every part stays inside it with a 0.5 mm edge margin, connectors with `constrain_edge` sit on the board's own edges, declared mounting holes stay at their coordinates and block placement, and the board grows (with a warning naming the parts) only when they cannot fit (default `1`; `0` shrink-wraps the outline to the parts as before)
+  - `OPENHAC_PCB_PIN_AFFINITY`: after packing, move decoupling caps beside the supply pins they serve, crystals to XIN/XOUT and small passives beside the pad they connect to (default `1`; `0` disables)
 
 ### Examples
 
@@ -326,8 +385,8 @@ openhac compile my_design.py -o build --bbox-padding-mm 1.0 --deoverlap-iters 40
 # Schematic ERC, then optional JSON report
 openhac compile my_design.py -o build --kicad-erc --kicad-erc-json
 
-# Schematic-only iteration (affinity place + SSO-023; no PCB)
-OPENHAC_SCHEMATIC_PLACE=affinity openhac compile my_design.py -o build --skip-layout
+# Schematic-only iteration (structured place + SSO-023; no PCB)
+openhac compile my_design.py -o build --skip-layout
 
 # After PCB compile, analog-island SPICE into the same -o dir
 openhac compile my_design.py -o build --spice-signoff --spice-island Ldo3V3 --spice-vendor-dir spice_vendor/
@@ -492,6 +551,18 @@ OPENHAC_NO_NETWORK=1 python3 scripts/ci_validate_production.py --require-all --f
 
 GitHub Actions runs the above plus KiCad schematic ERC, layout smoke, fab golden, and **kicad-production-validation** jobs. See `.github/workflows/ci.yml`.
 
+### Hands-off benchmark
+
+The project's goal is that nobody lays out the board: you write the design, the compiler places, routes and draws the schematic. `scripts/benchmark.py` measures that on the reference boards in `benchmarks/boards.json`: parts placed, KiCad DRC errors and unconnected items, vias, board area, ERC errors and schematic readability defects.
+
+```bash
+# needs an interpreter with KiCad's pcbnew (usually the system python3) and FREEROUTING_JAR
+python3 scripts/benchmark.py -o /tmp/bench --baseline benchmarks/baseline.json --check
+python3 scripts/benchmark.py -o /tmp/bench --network     # include boards that download footprints
+```
+
+Runs are hermetic and headless: the benchmark sets `OPENHAC_NO_DOTENV=1` (a local `.env` does not tune the results) and never opens the FreeRouting window. Each board also gets a SPICE operating point (`spice_ok`, unmodelled parts, floating nodes). A change that makes any board worse than `benchmarks/baseline.json` fails `--check`; `--update-baseline` records an improvement. Routed-copper numbers vary a little between runs because FreeRouting 2.x is not deterministic (the compiler keeps the best of `OPENHAC_ROUTE_ATTEMPTS` routes); placement, schematic and ERC results are reproducible.
+
 ---
 
 ## Errors
@@ -507,7 +578,7 @@ openhac/
   core/           # Base Component, Module, Board, DesignContext, Protocols, Domains, Constraints
   ir/             # Circuit Intermediate Representation (CircuitIR, ComponentNode, NetNode, ConstraintNode)
   compiler/       # Elaborator, DRC/ERC rules, parametric solvers, FPGA exporter, KiCad rules, netlist, layout, SPICE
-  schematic/      # Schematic IR, affinity place (SSO-032…036), fanout (SSO-022), passive wires (SSO-023), KiCad emit
+  schematic/      # Schematic IR, structured place, fanout (SSO-022), passive wires (SSO-023), quality metric, KiCad emit
   stdlib/         # Standard library hardware modules (MCU, Power, Sensors, Interfaces)
   database/       # SQLite catalog, sync_jlc, seed, 3D model fills
 tests/            # Unit tests (protocols, CIR, synthesis, DRC, fab gates, schematic layout)

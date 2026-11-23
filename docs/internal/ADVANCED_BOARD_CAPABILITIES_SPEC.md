@@ -42,7 +42,7 @@
 | **ABC-007** | P2 | One repair retry on unrouted/PCB DRC fail (gap / board expand) | `run_compile_loop` attempts documented repair |
 | **ABC-008** | P1 | CI / script green subset: multi-IC boards pass `--place --route` | `ci_validate_complex_boards.py --place --route --route-subset …` |
 | **ABC-009** | P2 | Document WROOM thermal-via / min-hole ceiling; prefer C3 or FP override for route claims | PRODUCTION_VALIDATION ceiling table |
-| **ABC-010…015** | P2 | Reserved stretch: per-net FreeRouting exclude without skipping entire autoroute; density metric gate | Spec placeholders |
+| **ABC-010…015** | P2 | **Claimed under PRO:** per-net FreeRouting exclude without skipping entire autoroute + density stretch → detailed as **PRO-001…003** in [PLACE_ROUTE_OPERATOR_SPEC.md](./PLACE_ROUTE_OPERATOR_SPEC.md). ABC IDs remain historical reserved labels; do not reopen Done ABC-001…009. |
 
 ---
 

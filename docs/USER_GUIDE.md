@@ -2,6 +2,8 @@
 
 Welcome to **OpenHaC (Hardware as Code)**. This guide will walk you through the workflow of designing, simulating, and compiling physical hardware using Python.
 
+For the operator path **HDL → schematic stamp → PCB place → lock critical nets → FreeRouting leftovers → LIVE nudge → fab**, see [WORKFLOW_SKIDL_ERA.md](WORKFLOW_SKIDL_ERA.md) (**PRO-001…003**, **PRO-030…032**). Do not autoroute HS/RF and treat the result as sign-off.
+
 ---
 
 ## 1. Installation
@@ -66,7 +68,7 @@ openhac compile hello_world.py
 
 If the board ships `{stem}.openhac-seed.json` or `{stem}.openhac.json` beside the `.py`, those parts are loaded before the script runs. `openhac sync` is warehouse maintenance, not a compile prerequisite.
 
-Schematic **symbol placement** (where parts sit on the sheet) is separate from PCB placement and from net/label policy. Affinity packing (**SSO-032…036**) may cluster connected parts on-sheet; set `OPENHAC_SCHEMATIC_PLACE=columns` for the legacy column placer. Fanout still follows **SSO-022** (labels vs short wires); **SSO-023** draws short wires from nearby passives / decoupling caps to the IC (`OPENHAC_SCHEMATIC_PASSIVE_WIRES=0` to disable). Overlapping ref/value text is not auto-solved — nudge in KiCad after `--schematic-signoff`. Spec: [SCHEMATIC_SIGN_OFF_SPEC.md](internal/SCHEMATIC_SIGN_OFF_SPEC.md).
+Schematic **symbol placement** (where parts sit on the sheet) is separate from PCB placement and from net/label policy. The default `structured` placer reads each library symbol's real body and pins, attaches 2-pin parts (pull-ups, series resistors) to the IC pin they serve, draws each IC's decoupling capacitors as a row beside it (rail symbol up, GND down; the IC is found from the netlist and module structure even when the capacitors are declared in a separate module such as `McuLocalCaps`), places reference/value text on a pin-free side, points power symbols away from the body, joins adjacent same-rail pins under one power symbol, and lays modules out in signal-flow columns that fit the smallest landscape sheet. `OPENHAC_SCHEMATIC_PLACE=affinity` or `columns` selects the earlier placers. Fanout still follows **SSO-022** (labels vs short wires); **SSO-023** draws short wires from nearby passives to the IC (decoupling capacitors connect through their power symbols) (`OPENHAC_SCHEMATIC_PASSIVE_WIRES=0` to disable). Readability is measured, not assumed: `openhac.schematic.quality.assess_schematic(path)` reports overlapping text and symbols, text over symbols, wires through symbols and anything outside the frame or in the title block (the reference boards score 0). Spec: [SCHEMATIC_SIGN_OFF_SPEC.md](internal/SCHEMATIC_SIGN_OFF_SPEC.md).
 
 ### Optional CLI flags:
 - `--auto-enrich-board`: Fetches missing footprints and 3D models from LCSC/EasyEDA (needs network).
@@ -191,4 +193,4 @@ openhac compile board.py --keep-kicad-artwork --placement-intent
 
 SPICE-island CI golden: `examples/spice_island_golden.py` (bundled Apache diode/opto/in-amp). That is **not** `--require-all` (still the 2×0805 resistor class). Schematic stamp golden: `examples/sso041_signoff_node.py`. Workflow-gates stress board: `examples/complex_grid_edge_rtu.py` — `openhac compile examples/complex_grid_edge_rtu.py` loads recorded vendor JSON via `complex_grid_edge_rtu.openhac.json` (not `_offline_parts`). Spec: **[WORKFLOW_GATES_SPEC.md](internal/WORKFLOW_GATES_SPEC.md)**.
 
-For capability tiers and non-goals, see **[SCOPE](internal/SCOPE.md)**. For the Phase-2 fail-closed **code → fab** contract (`FAB-*` IDs), see **[Fabrication Readiness Spec](internal/FABRICATION_READINESS_SPEC.md)** and status in **[Implementation Status](internal/IMPLEMENTATION_STATUS.md)**. Release steps: **[RELEASE_CHECKLIST](internal/RELEASE_CHECKLIST.md)**.
+For capability tiers and non-goals, see **[SCOPE](internal/SCOPE.md)** and the honesty matrix **[CAPABILITY_MATRIX](CAPABILITY_MATRIX.md)** (modelled / checked / declared-only). For the Phase-2 fail-closed **code → fab** contract (`FAB-*` IDs), see **[Fabrication Readiness Spec](internal/FABRICATION_READINESS_SPEC.md)** and status in **[Implementation Status](internal/IMPLEMENTATION_STATUS.md)**. Release steps: **[RELEASE_CHECKLIST](internal/RELEASE_CHECKLIST.md)**. Compile emits ``*.design-report.md`` (DOC-001) with power tree, thermal, impedance, SPICE, and waivers.

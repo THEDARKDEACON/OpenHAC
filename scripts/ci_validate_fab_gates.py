@@ -52,6 +52,26 @@ def _run(cmd: list[str], *, env: dict[str, str], cwd: Path | None = None) -> int
     return subprocess.run(cmd, cwd=str(cwd or _REPO), env=env).returncode
 
 
+def _run_expect_refusal(cmd: list[str], *, env: dict[str, str], rule_id: str) -> bool:
+    """Negative check: the compile must fail, and fail *because of* ``rule_id``.
+
+    Counting any non-zero exit as success let the FAB-003 check pass on an unrelated
+    PWR-022 error, so it never proved that a missing footprint is refused.
+    """
+    print(">>", " ".join(cmd), flush=True)
+    r = subprocess.run(cmd, cwd=str(_REPO), env=env, capture_output=True, text=True)
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode == 0:
+        print(f"FAIL: {rule_id} expected a non-zero exit", file=sys.stderr)
+        return False
+    if rule_id not in out:
+        tail = "\n".join(out.strip().splitlines()[-8:])
+        print(f"FAIL: compile failed, but not with {rule_id}:\n{tail}", file=sys.stderr)
+        return False
+    print(f"OK: {rule_id} refused (exit {r.returncode})")
+    return True
+
+
 def _freerouting_available() -> bool:
     jar = (os.environ.get("FREEROUTING_JAR") or "").strip()
     if jar and Path(jar).is_file():
@@ -87,7 +107,7 @@ def check_negative_invented_pins() -> bool:
     with tempfile.TemporaryDirectory(prefix="openhac_fab_bad_") as td:
         out = Path(td) / "out"
         out.mkdir()
-        rc = _run(
+        return _run_expect_refusal(
             [
                 sys.executable,
                 "-m",
@@ -104,12 +124,8 @@ def check_negative_invented_pins() -> bool:
                 str(out),
             ],
             env=env,
+            rule_id="FAB-001",
         )
-    if rc == 0:
-        print("FAIL: FAB-001 expected non-zero exit for corrupt pinout", file=sys.stderr)
-        return False
-    print("OK: FAB-001 refused corrupt/invented pins (exit %s)" % rc)
-    return True
 
 
 def check_negative_missing_footprint(*, require_layout: bool) -> bool:
@@ -132,7 +148,7 @@ def check_negative_missing_footprint(*, require_layout: bool) -> bool:
     with tempfile.TemporaryDirectory(prefix="openhac_fab_badfp_") as td:
         out = Path(td) / "out"
         out.mkdir()
-        rc = _run(
+        return _run_expect_refusal(
             [
                 sys.executable,
                 "-m",
@@ -150,12 +166,8 @@ def check_negative_missing_footprint(*, require_layout: bool) -> bool:
                 str(out),
             ],
             env=env,
+            rule_id="FAB-003",
         )
-    if rc == 0:
-        print("FAIL: FAB-003 expected non-zero exit for missing footprint", file=sys.stderr)
-        return False
-    print("OK: FAB-003 refused missing footprint (exit %s)" % rc)
-    return True
 
 
 def _assert_fab_audit(man: Path) -> bool:
@@ -344,7 +356,17 @@ def main() -> int:
         action="store_true",
         help="Never attempt FreeRouting; always --no-route",
     )
+    ap.add_argument(
+        "--fetch-freerouting",
+        action="store_true",
+        help="Download the pinned FreeRouting jar when FREEROUTING_JAR is unset (CI)",
+    )
     args = ap.parse_args()
+    if args.fetch_freerouting and not (os.environ.get("FREEROUTING_JAR") or "").strip():
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ci_validate_production import fetch_freerouting
+
+        os.environ["FREEROUTING_JAR"] = str(fetch_freerouting())
     try_route = bool(args.try_route) and not bool(args.no_try_route)
 
     ok = True

@@ -17,25 +17,37 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[1]
 
 _SMOKE_BOARD = '''
+import json
+
 import openhac.core  # noqa: F401
-from skidl import Net, Part
 from openhac.core import Board
-from openhac.core.base import Module
+from openhac.core.base import Component, Module
+from openhac.core.net import Net
+
+_FP = "Resistor_SMD:R_0805_2012Metric"
+_PINS = {1: ("1", "passive"), 2: ("2", "passive")}
+
+
+def _resistor(name):
+    data = {
+        "generic_name": name,
+        "mpn": name,
+        "category": "Resistor",
+        "kicad_symbol": "Device:R",
+        "kicad_footprint": _FP,
+        "pinout_json": json.dumps([{"num": "1", "name": "1", "type": "passive"},
+                                   {"num": "2", "name": "2", "type": "passive"}]),
+    }
+    return Component(name, comp_data=data, pins=_PINS)
+
 
 vcc, gnd = Net("3V3"), Net("GND")
-Part("power", "PWR_FLAG")[1] += vcc
-Part("power", "PWR_FLAG")[1] += gnd
 
 
 class Node(Module):
     def __init__(self, name: str):
         super().__init__(name)
-        r = Part(
-            "Device",
-            "R",
-            value="10k",
-            footprint="Resistor_SMD:R_0805_2012Metric",
-        )
+        r = self.add(_resistor(f"R_SMOKE_{name}"))
         r[1] += vcc
         r[2] += gnd
         self.declare_interface("power", vcc, gnd)
@@ -78,6 +90,8 @@ def main() -> int:
                 "ci_layout_smoke",
                 "--no-route",
                 "--no-schematic",
+                "-o",
+                str(tdp / "out"),
             ],
             cwd=str(tdp),
             env=env,
@@ -90,17 +104,21 @@ def main() -> int:
             sys.stderr.write(r.stderr)
             return r.returncode
 
-        pcb = tdp / "ci_layout_smoke.kicad_pcb"
-        if not pcb.is_file():
-            sys.stderr.write("FAIL: ci_layout_smoke.kicad_pcb not written\n")
-            return 1
+        out = tdp / "out"
+        pcb = out / "ci_layout_smoke.kicad_pcb"
+        net = out / "ci_layout_smoke.net"
+        for f in (pcb, net):
+            if not f.is_file():
+                sys.stderr.write(f"FAIL: {f.name} not written\n")
+                return 1
+        sys.path.insert(0, str(_REPO))
+        from openhac.compiler.board_parity import pcb_footprint_refs
 
-        net = tdp / "ci_layout_smoke.net"
-        if not net.is_file():
-            sys.stderr.write("FAIL: ci_layout_smoke.net not written\n")
+        refs = pcb_footprint_refs(pcb)
+        if refs != {"R1", "R2"}:
+            sys.stderr.write(f"FAIL: expected footprints R1, R2 on the PCB, found {sorted(refs)}\n")
             return 1
-
-        print(f"OK: layout compile produced {pcb} ({pcb.stat().st_size} bytes)")
+        print(f"OK: layout compile placed {sorted(refs)} in {pcb} ({pcb.stat().st_size} bytes)")
     return 0
 
 

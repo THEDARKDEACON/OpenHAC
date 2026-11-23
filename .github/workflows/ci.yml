@@ -41,10 +41,54 @@ jobs:
       - name: Changelog section matches pyproject version (SW-004)
         run: python scripts/check_changelog_version.py
 
+      - name: README capability table matches docs/CAPABILITY_MATRIX.md (DOC-003)
+        run: python scripts/sync_capability_matrix.py --check
+
       - name: Pytest (FAB-050 offline)
         env:
           OPENHAC_NO_NETWORK: "1"
         run: pytest tests/ -q --tb=short
+
+  # T-004: electrical SPICE sign-off tests require ngspice (must not be skipped).
+  spice-electrical:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ngspice
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ngspice
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock
+          pip install -e . --no-deps
+
+      - name: SPICE electrical tests (fail if skipped)
+        env:
+          OPENHAC_NO_NETWORK: "1"
+        run: |
+          set -euo pipefail
+          which ngspice
+          pytest tests/test_sps_spice_signoff.py tests/test_spice_operator.py \
+            -q --tb=short -rs \
+            | tee /tmp/spice_pytest.txt
+          if grep -E '^[0-9]+ skipped' /tmp/spice_pytest.txt | grep -qvE '^0 skipped'; then
+            echo "T-004: SPICE electrical tests must not be skipped when ngspice is installed"
+            exit 1
+          fi
+          # Also fail if any individual skipped marker for ngspice remains
+          if grep -qi 'ngspice not installed' /tmp/spice_pytest.txt; then
+            echo "T-004: ngspice was reported missing despite install"
+            exit 1
+          fi
 
   # KiCad CLI schematic ERC on a generated design (SCH-003). Blocks merges if KiCad reports ERC errors.
   kicad-schematic-erc:
@@ -99,10 +143,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install KiCad
+      - name: Install KiCad + Java (FreeRouting)
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad default-jre-headless
 
       - name: Install OpenHaC for system Python
         run: |
@@ -110,11 +154,13 @@ jobs:
           python3 -m pip install -r requirements.lock
           python3 -m pip install -e . --no-deps
 
+      # Routed: a fabrication compile with --no-route is (correctly) refused by FAB-061.
       - name: Fab gate validation (golden + negatives)
         env:
           KICAD_FOOTPRINT_DIR: /usr/share/kicad/footprints
           OPENHAC_NO_NETWORK: "1"
-        run: python3 scripts/ci_validate_fab_gates.py --require-layout
+          OPENHAC_FREEROUTING_TIMEOUT_S: "300"
+        run: python3 scripts/ci_validate_fab_gates.py --require-layout --fetch-freerouting
 
   # Full software production claim: ERC → DRC → place → FreeRouting → PCB DRC → Gerbers.
   kicad-production-validation:
@@ -180,3 +226,67 @@ jobs:
           python3 scripts/ci_validate_complex_boards.py --place --route \
             --only esp32c3_usb,rs485_node \
             --route-subset esp32c3_usb,rs485_node
+
+  # Hands-off benchmark: compile every reference board with no human input and fail on any
+  # regression (placement, unconnected, DRC/ERC errors, schematic readability defects)
+  # against benchmarks/baseline.json. The baseline was recorded with KiCad 10 and
+  # FreeRouting 2.1; this job stays non-blocking until it is re-recorded on the CI image.
+  hands-off-benchmark:
+    # Blocking (L4-MEA-008): a regression against benchmarks/baseline.json fails the build.
+    # The baseline must be recorded with the toolchain this job prints below (L4-REP-003).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install KiCad + Java (FreeRouting) + ngspice
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad default-jre-headless ngspice
+          java -version
+
+      - name: Install OpenHaC for system Python
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.lock
+          python3 -m pip install -e . --no-deps
+
+      - name: Benchmark vs baseline
+        env:
+          KICAD_FOOTPRINT_DIR: /usr/share/kicad/footprints
+          KICAD9_SYMBOL_DIR: /usr/share/kicad/symbols
+          OPENHAC_NO_NETWORK: "1"
+          OPENHAC_FREEROUTING_GUI: "0"
+          # Per routing attempt; FreeRouting stops itself at 85% of this and keeps its best result.
+          OPENHAC_FREEROUTING_TIMEOUT_S: "300"
+        run: |
+          set -euo pipefail
+          JAR="$HOME/.cache/openhac/freerouting-2.2.4.jar"
+          mkdir -p "$(dirname "$JAR")"
+          if [ ! -f "$JAR" ]; then
+            curl -fsSL -o "$JAR" \
+              "https://github.com/freerouting/freerouting/releases/download/v2.2.4/freerouting-2.2.4.jar"
+          fi
+          export FREEROUTING_JAR="$JAR"
+          {
+            echo "### Toolchain"
+            echo "- KiCad: $(kicad-cli version 2>/dev/null || echo unknown)"
+            echo "- FreeRouting: $(basename "$JAR")"
+            echo "- ngspice: $(ngspice --version 2>/dev/null | grep -m1 -i ngspice || echo unknown)"
+            echo "- Python: $(python3 --version)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/benchmark.py -o bench-out --baseline benchmarks/baseline.json --check
+          cat bench-out/benchmark.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hands-off-benchmark
+          path: |
+            bench-out/benchmark.json
+            bench-out/benchmark.md
+            bench-out/*/*.kicad_sch
+            bench-out/*/*.kicad_pcb
+            bench-out/*/compile.log
+            bench-out/*/spice/*.cir
+            bench-out/*/spice/simulate.log

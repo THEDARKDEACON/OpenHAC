@@ -1,6 +1,6 @@
 # OpenHaC Language Reference Guide
 
-OpenHaC (Hardware as Code) is a Python-based framework that allows you to construct modular, production-ready PCBs completely through code. This guide serves as the official reference for defining components, modules, interfaces, and controlling schematic outputs.
+OpenHaC (Hardware as Code) is a Python-based framework for constructing modular PCB designs through code and compiling them to KiCad schematics, layouts, and fabrication handoffs. Software fabrication readiness (Gerbers/drill/BOM/CPL + fail-closed `--production` gates) is validated on a small golden board; see [internal/SCOPE.md](internal/SCOPE.md) and [internal/PRODUCTION_VALIDATION.md](internal/PRODUCTION_VALIDATION.md). This guide is the language reference for components, modules, interfaces, and schematic control.
 
 ## API stability (FAB-042)
 
