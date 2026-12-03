@@ -104,6 +104,17 @@ def _import_specctra_ses(pcb: Path, ses_path: Path) -> None:
     logger.info("Imported Specctra SES via pcbnew (KiCad 9+ style).")
 
 
+def freerouting_jars() -> list[str]:
+    """Jars listed in ``FREEROUTING_JAR`` (several separated by ``os.pathsep``).
+
+    Routing attempts cycle through them and the best result is kept: FreeRouting 2.2.4 routes
+    dense boards further than 2.1.0 but leaves single connections on small boards that 2.1.0
+    completes (ADR 0001), so trying both beats either alone.
+    """
+    raw = (os.environ.get("FREEROUTING_JAR") or "").strip()
+    return [j.strip() for j in raw.split(os.pathsep) if j.strip()]
+
+
 def _resolve_freerouting_backend(freerouting_jar_path: str | None) -> tuple[str, str | list[str]]:
     """Resolve a FreeRouting backend.
 
@@ -133,7 +144,7 @@ def _resolve_freerouting_backend(freerouting_jar_path: str | None) -> tuple[str,
             # If the package isn't importable, fall through to jar resolution.
             pass
 
-    jar = (freerouting_jar_path or os.environ.get("FREEROUTING_JAR") or "").strip()
+    jar = (freerouting_jar_path or "").strip() or next(iter(freerouting_jars()), "")
     if jar:
         return ("jar", jar)
 
@@ -961,7 +972,7 @@ def export_dsn_with_ipc_widths(
 
 def run_freerouting(
     pcb_path: str,
-    freerouting_jar_path: str = None,
+    freerouting_jar_path: str | None = None,
     *,
     required_netclass_widths_mm: dict[str, float] | None = None,
     require_dsn_widths: bool | None = None,

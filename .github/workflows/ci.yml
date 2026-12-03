@@ -239,13 +239,20 @@ jobs:
           OPENHAC_POUR_PAD_CONNECTION: "solid"
         run: |
           set -euo pipefail
-          JAR="$HOME/.cache/openhac/freerouting-2.2.4.jar"
-          mkdir -p "$(dirname "$JAR")"
-          if [ ! -f "$JAR" ]; then
-            curl -fsSL -o "$JAR" \
-              "https://github.com/freerouting/freerouting/releases/download/v2.2.4/freerouting-2.2.4.jar"
-          fi
-          export FREEROUTING_JAR="$JAR"
+          # Two FreeRouting versions: attempts alternate and the best result is kept. 2.2.4
+          # routes dense boards further; 2.1.0 completes small ones 2.2.4 leaves one short
+          # (ADR 0001). The benchmark baseline is recorded with this pair.
+          JARS=""
+          for V in 2.2.4 2.1.0; do
+            JAR="$HOME/.cache/openhac/freerouting-$V.jar"
+            mkdir -p "$(dirname "$JAR")"
+            if [ ! -f "$JAR" ]; then
+              curl -fsSL -o "$JAR" \
+                "https://github.com/freerouting/freerouting/releases/download/v$V/freerouting-$V.jar"
+            fi
+            JARS="${JARS:+$JARS:}$JAR"
+          done
+          export FREEROUTING_JAR="$JARS"
           python3 scripts/ci_validate_complex_boards.py --place --route \
             --only esp32c3_usb,rs485_node \
             --route-subset esp32c3_usb,rs485_node
@@ -288,17 +295,24 @@ jobs:
           OPENHAC_FREEROUTING_TIMEOUT_S: "300"
         run: |
           set -euo pipefail
-          JAR="$HOME/.cache/openhac/freerouting-2.2.4.jar"
-          mkdir -p "$(dirname "$JAR")"
-          if [ ! -f "$JAR" ]; then
-            curl -fsSL -o "$JAR" \
-              "https://github.com/freerouting/freerouting/releases/download/v2.2.4/freerouting-2.2.4.jar"
-          fi
-          export FREEROUTING_JAR="$JAR"
+          # Two FreeRouting versions: attempts alternate and the best result is kept. 2.2.4
+          # routes dense boards further; 2.1.0 completes small ones 2.2.4 leaves one short
+          # (ADR 0001). The benchmark baseline is recorded with this pair.
+          JARS=""
+          for V in 2.2.4 2.1.0; do
+            JAR="$HOME/.cache/openhac/freerouting-$V.jar"
+            mkdir -p "$(dirname "$JAR")"
+            if [ ! -f "$JAR" ]; then
+              curl -fsSL -o "$JAR" \
+                "https://github.com/freerouting/freerouting/releases/download/v$V/freerouting-$V.jar"
+            fi
+            JARS="${JARS:+$JARS:}$JAR"
+          done
+          export FREEROUTING_JAR="$JARS"
           {
             echo "### Toolchain"
             echo "- KiCad: $(kicad-cli version 2>/dev/null || echo unknown)"
-            echo "- FreeRouting: $(basename "$JAR")"
+            echo "- FreeRouting: $(echo "$FREEROUTING_JAR" | tr ':' '\n' | xargs -n1 basename | paste -sd ' ')"
             echo "- ngspice: $(ngspice --version 2>/dev/null | grep -m1 -i ngspice || echo unknown)"
             echo "- Python: $(python3 --version)"
           } >> "$GITHUB_STEP_SUMMARY"

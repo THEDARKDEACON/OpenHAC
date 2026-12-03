@@ -76,3 +76,16 @@ def test_thermal_spokes_survive_the_zone_fill():
     pcbnew = SimpleNamespace(ToMM=lambda v: v / 1e6)
     assert thermal_spoke_mm(SimpleNamespace(GetMinThickness=lambda: 250_000), pcbnew) == 0.3
     assert thermal_spoke_mm(SimpleNamespace(GetMinThickness=lambda: 400_000), pcbnew) == 0.48
+
+
+def test_starved_thermal_pads_are_read_from_kicad_drc():
+    from openhac.compiler.pcb_postprocess import starved_thermal_pads
+
+    drc = {"violations": [
+        {"type": "starved_thermal", "items": [{"description": "Zone [GND] on F.Cu, priority 0"},
+                                              {"description": "Pad 2 [GND] of C6 on F.Cu"}]},
+        {"type": "starved_thermal", "items": [{"description": "Zone [GND] on B.Cu, priority 0"},
+                                              {"description": "PTH pad 8 [GND] of U1"}]},
+        {"type": "clearance", "items": [{"description": "Pad 1 [SDA] of R1 on F.Cu"}]},
+    ]}
+    assert starved_thermal_pads(drc) == [("C6", "2"), ("U1", "8")]

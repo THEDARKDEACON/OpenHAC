@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 
 from openhac.compiler.pcb_placement import resolve_pretty_directory
@@ -151,6 +152,70 @@ def thermal_spoke_mm(zone, pcbnew_mod, floor_mm: float = 0.3) -> float:
     except Exception:  # noqa: BLE001
         min_mm = 0.25
     return round(max(floor_mm, min_mm * 1.2), 3)
+
+
+_STARVED_PAD = re.compile(r"[Pp]ad\s+(\S+)\s+\[[^\]]*\]\s+of\s+(\S+)")
+
+
+def starved_thermal_pads(drc: dict) -> list[tuple[str, str]]:
+    """``(ref, pad)`` of every pad KiCad reports with too few thermal spokes."""
+    out: list[tuple[str, str]] = []
+    for v in drc.get("violations") or []:
+        if v.get("type") != "starved_thermal":
+            continue
+        for item in v.get("items") or []:
+            m = _STARVED_PAD.search(str(item.get("description") or ""))
+            if m and (m.group(2), m.group(1)) not in out:
+                out.append((m.group(2), m.group(1)))
+    return out
+
+
+def relieve_starved_thermals(pcb_path) -> list[tuple[str, str]]:
+    """Give pads whose thermal relief is starved a solid zone connection, then refill.
+
+    Spokes that survive the fill (see :func:`thermal_spoke_mm`) leave a few crowded pads with
+    one spoke where KiCad requires two. A designer fixes exactly those pads, not the whole
+    pour: thermal relief stays the default (it keeps small parts from tombstoning in reflow),
+    and only the pads KiCad's DRC names get a solid connection. Returns the pads changed.
+    """
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from openhac.compiler.board_metrics import _kicad_cli
+
+    cli = _kicad_cli()
+    if not cli:
+        return []
+    with tempfile.TemporaryDirectory() as td:
+        rep = Path(td) / "drc.json"
+        subprocess.run([cli, "pcb", "drc", "--format", "json", "-o", str(rep), str(pcb_path)],
+                       capture_output=True, text=True, timeout=600)
+        if not rep.is_file():
+            return []
+        pads = starved_thermal_pads(json.loads(rep.read_text()))
+    if not pads:
+        return []
+    import pcbnew
+
+    board = pcbnew.LoadBoard(str(pcb_path))
+    want = set(pads)
+    changed: list[tuple[str, str]] = []
+    for fp in board.GetFootprints():
+        for pad in fp.Pads():
+            key = (str(fp.GetReference()), str(pad.GetNumber()))
+            if key in want and key not in changed:
+                pad.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
+                changed.append(key)
+    if changed:
+        pcbnew.SaveBoard(str(pcb_path), board)
+        from openhac.compiler.fab_design_settings import fill_copper_zones_file
+
+        fill_copper_zones_file(str(pcb_path))
+        logger.info("Thermal relief starved on %d pad(s); solid zone connection there: %s",
+                    len(changed), ", ".join(f"{r}.{n}" for r, n in changed))
+    return changed
 
 
 def is_inner_copper(layer: str) -> bool:

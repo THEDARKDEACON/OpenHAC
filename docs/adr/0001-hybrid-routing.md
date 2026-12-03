@@ -120,7 +120,7 @@ For comparison, FreeRouting 2.1.0 on 2 layers gave 29 / 35 / 37 (table above).
   for SMD pads (lower inductance, tombstoning risk on small passives), one spoke allowed, or
   per-pad overrides / more room in placement.
 
-### Router version trade-off (decision pending)
+### Router version trade-off (decided 3 Dec 2026: use both)
 
 The full benchmark on FreeRouting 2.2.4 (300 s, as CI runs it) improved the hard boards and
 regressed two small ones, and an isolation run on the same code shows the version is the cause:
@@ -132,10 +132,17 @@ regressed two small ones, and an isolation run on the same code shows the versio
 | `rp2040_minimal` | 21–40 across recorded runs | 17 |
 | `uno_r3` | 6–17 across recorded runs | 5 |
 
-Options: standardise on 2.1.0 (and change CI, which downloads 2.2.4), on 2.2.4 (and accept the
-two small-board losses in the baseline), or route with both and keep the better result behind
-the router interface (L4-RTE-012). The benchmark baseline is not re-recorded until this is
-decided, so the gate does not silently accept either loss.
+**Decision: route with both.** `FREEROUTING_JAR` lists several jars (separated by `:`); routing
+attempts alternate between them (2.2.4 first, then 2.1.0) and the best-scoring attempt is kept,
+with the winning attempt and jar in the log. CI downloads both. On `sensor_hub` attempt 1
+(2.2.4) left 1 unconnected, attempt 2 (2.1.0) left 0 and was kept. This is the first use of the
+router interface idea (L4-RTE-012) in its simplest form: same input, several routers, the
+verifier's score picks. Once FreeRouting is seeded (L4-RTE-008) the pair still gives two
+reproducible attempts.
+
+**Starved thermals: per-pad fix.** After routing, pads that KiCad's DRC reports as
+`starved_thermal` get a solid zone connection and the zones are refilled; every other pad keeps
+thermal relief, which protects small parts from tombstoning in reflow.
 
 ## Consequences
 

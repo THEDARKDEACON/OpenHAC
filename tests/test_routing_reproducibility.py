@@ -273,3 +273,18 @@ def test_freerouting_config_has_profile_and_no_telemetry(tmp_path):
     env = _freerouting_child_env(d)
     assert env["FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS"] == "true"
     assert env["FREEROUTING__PROFILE__ALLOW_TELEMETRY"] == "false"
+
+
+def test_freerouting_jar_list_is_split(monkeypatch):
+    """Attempts cycle through several jars (ADR 0001: 2.1.0 and 2.2.4 each win some boards)."""
+    import os
+
+    from openhac.compiler.autoroute_cli import _resolve_freerouting_backend, freerouting_jars
+
+    monkeypatch.delenv("OPENHAC_FREEROUTING_CMD", raising=False)
+    monkeypatch.delenv("OPENHAC_FREEROUTING_API_KEY", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _exe: None)
+    monkeypatch.setenv("FREEROUTING_JAR", os.pathsep.join(["/a/fr-2.2.4.jar", " /b/fr-2.1.0.jar ", ""]))
+    assert freerouting_jars() == ["/a/fr-2.2.4.jar", "/b/fr-2.1.0.jar"]
+    assert _resolve_freerouting_backend(None) == ("jar", "/a/fr-2.2.4.jar")
+    assert _resolve_freerouting_backend("/b/fr-2.1.0.jar") == ("jar", "/b/fr-2.1.0.jar")

@@ -986,7 +986,8 @@ def cmd_doctor(args):
 
     java = shutil.which("java")
     freerouting_jar = os.environ.get("FREEROUTING_JAR")
-    freerouting_jar_exists = bool((freerouting_jar or "").strip() and os.path.isfile(freerouting_jar or ""))
+    _jars = [j.strip() for j in (freerouting_jar or "").split(os.pathsep) if j.strip()]
+    freerouting_jar_exists = bool(_jars) and all(os.path.isfile(j) for j in _jars)
 
     try:
         from openhac.database.vendor_apis import vendor_apis_configured

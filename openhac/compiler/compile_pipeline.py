@@ -1216,6 +1216,13 @@ def phase_autoroute(state: CompileState) -> None:
     rules = _project_rules_snapshot(pcb) if pcb.is_file() else {}
     try:
         _phase_autoroute(state)
+        if pcb.is_file():
+            try:
+                from openhac.compiler.pcb_postprocess import relieve_starved_thermals
+
+                relieve_starved_thermals(pcb)
+            except Exception as e:  # noqa: BLE001 - leaves the DRC error visible, never hides it
+                logger.warning("Starved thermal relief fix skipped: %s", e)
     finally:
         if rules and pcb.is_file():
             _restore_project_rules(pcb, rules)
@@ -1370,16 +1377,27 @@ def _phase_autoroute(state: CompileState) -> None:
             "PRO-002: FreeRouting will exclude locked net(s) %s (other nets still route).",
             blocked,
         )
-    try:
-        path_label = _route_best_of(
+    from openhac.compiler.autoroute_cli import freerouting_jars
+
+    jars = freerouting_jars()
+    attempt_no = [0]
+
+    def route_once() -> str:
+        # Attempts cycle through the listed FreeRouting jars (ADR 0001); the best is kept.
+        attempt_no[0] += 1
+        jar = jars[(attempt_no[0] - 1) % len(jars)] if jars else None
+        if jar and len(jars) > 1:
+            logger.info("Routing attempt %d with %s", attempt_no[0], Path(jar).name)
+        return run_freerouting(
             state.pcb_path,
-            lambda: run_freerouting(
-                state.pcb_path,
-                required_netclass_widths_mm=req_w,
-                require_dsn_widths=require_dsn,
-                no_autoroute_nets=blocked or None,
-            ),
+            required_netclass_widths_mm=req_w,
+            require_dsn_widths=require_dsn,
+            no_autoroute_nets=blocked or None,
+            freerouting_jar_path=jar,
         )
+
+    try:
+        path_label = _route_best_of(state.pcb_path, route_once)
         state.board._last_autoroute_path = path_label or "freerouting"
     except FreeRoutingNotFoundError as e:
         if state.compile_goal == "fabrication":
@@ -1533,6 +1551,7 @@ def _route_best_of(pcb_path, route_once) -> str:
     shutil.copy2(pcb, placed)
     rules = _project_rules_snapshot(pcb)
     best: tuple | None = None
+    best_attempt = 0
     best_copy = pcb.with_name(pcb.name + ".best")
     label = ""
     try:
@@ -1547,11 +1566,14 @@ def _route_best_of(pcb_path, route_once) -> str:
             logger.info("Routing attempt %d: unconnected=%d routing_drc_errors=%d vias=%d", attempt, *score)
             if best is None or score < best:
                 best = score
+                best_attempt = attempt
                 shutil.copy2(pcb, best_copy)
             if best[:2] == (0, 0):
                 break
         if best_copy.is_file():
             shutil.copy2(best_copy, pcb)
+            logger.info("Routing: kept attempt %d (unconnected=%d routing_drc_errors=%d vias=%d)",
+                        best_attempt, *best)  # type: ignore[misc]
         return label
     finally:
         for f in (placed, best_copy):

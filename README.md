@@ -113,7 +113,7 @@ Runtime deps: **`requirements.txt`**. Package metadata / extras: **`pyproject.to
 | `OPENHAC_ALLOW_NETWORK` | `1` = allow network even under `fabrication` (escape hatch) |
 | `OPENHAC_LEGACY_SKIDL` | `1` = use SKiDL `builtins.default_circuit` instead of native SoT |
 | `OPENHAC_DETERMINISTIC` | More stable outputs for CI/golden tests |
-| `FREEROUTING_JAR` | Path to FreeRouting `.jar` |
+| `FREEROUTING_JAR` | Path to FreeRouting `.jar`, or several separated by `:` (routing attempts alternate between them and the best result is kept; recommended: 2.2.4 and 2.1.0, see [ADR 0001](docs/adr/0001-hybrid-routing.md)) |
 | `KICAD9_FOOTPRINT_DIR` / `KICAD8_FOOTPRINT_DIR` | Footprint search roots |
 | `OPENHAC_STRICT_FOOTPRINT_PIN_PAD` | `1` = fail compile when a netted pin has no matching footprint pad (PCB-002); same idea as `--strict-footprint-pads` |
 | `OPENHAC_ENRICH_STRICT_PINOUT_PADS` | `1` = when merging enriched pinouts, require pad names to line up with the KiCad footprint (stricter than default) |
