@@ -366,6 +366,12 @@ def _prepare_freerouting_user_dir(dsn_path: Path) -> Path:
             },
         },
         "feature_flags": {"multi_threading": True, "snapshots": False},
+        # FreeRouting 2.2 reads profile.id unconditionally: a config without it crashed every
+        # headless run (NullPointerException on userId, then HeadlessException). The id is a
+        # fixed anonymous value, and telemetry / analytics stay off: a compile must not send
+        # anything about the design or the user to a third party.
+        "profile": {"id": "00000000-0000-0000-0000-000000000000", "email": "", "allow_telemetry": False, "allow_contact": False},
+        "usage_and_diagnostic_data": {"disable_analytics": True},
     }
     (d / "freerouting.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     return d
@@ -391,6 +397,8 @@ def _freerouting_child_env(user_dir: Path) -> dict[str, str]:
     env["FREEROUTING__ROUTER__OPTIMIZER__ENABLED"] = (
         "false" if _freerouting_disable_optimizer() else "true"
     )
+    env["FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS"] = "true"
+    env["FREEROUTING__PROFILE__ALLOW_TELEMETRY"] = "false"
     return env
 
 
@@ -732,6 +740,82 @@ def router_clearance_margin_mm() -> float:
         return 0.01
 
 
+_DSN_PLANE = re.compile(r"\(plane\s+\S+\s+\(polygon\s+([^\s()]+)")
+_DSN_LAYER_TYPE = re.compile(r"(\(layer\s+([^\s()]+)\s+\(type\s+)signal(\))")
+
+
+def mark_plane_layers_power(dsn_path: str | Path) -> list[str]:
+    """Declare inner layers that carry a copper plane as power layers in the DSN.
+
+    KiCad's Specctra export marks every copper layer ``(type signal)``, even an inner layer
+    filled by a GND or supply plane, so FreeRouting treated planes as routing space (seen on
+    the 4-layer RP2040 trial, ADR 0001). A ``(type power)`` layer is a plane: reached by
+    vias, never routed on. Outer layers keep ``signal`` even with a pour, since traces run
+    there too. Returns the layers changed.
+    """
+    path = Path(dsn_path)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    planes = {m.group(1).strip('"') for m in _DSN_PLANE.finditer(text)}
+    inner = {name for name in planes if name not in ("F.Cu", "B.Cu")}
+    changed: list[str] = []
+
+    def repl(m: re.Match) -> str:
+        name = m.group(2).strip('"')
+        if name in inner:
+            changed.append(name)
+            return m.group(1) + "power" + m.group(3)
+        return m.group(0)
+
+    new = _DSN_LAYER_TYPE.sub(repl, text)
+    if changed:
+        path.write_text(new, encoding="utf-8")
+        logger.info("DSN: inner plane layer(s) %s declared as power layers.", ", ".join(sorted(changed)))
+    return sorted(changed)
+
+
+_DSN_FIXED_VIA = re.compile(r'\(via\s+"([^"]+)"\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\(net\s+[^)]+\)\s*\(type\s+(?:fix|protect)\)')
+_DSN_FIXED_WIRE = re.compile(r'\(wire\s+\(path\s+(\S+)\s+([\d.]+)\s+([-\d.\s]+)\)\s*\(net\s+[^)]+\)\s*\(type\s+(?:fix|protect)\)')
+_DSN_VIA_DIA = re.compile(r'\(padstack\s+"([^"]+)"\s+\(shape\s+\(circle\s+\S+\s+([\d.]+)')
+_DSN_RULE_CLEARANCE = re.compile(r'\(structure.*?\(rule\s+\(width\s+[\d.]+\)\s+\(clearance\s+([\d.]+)\)', re.S)
+
+
+def keep_fixed_copper_clear(dsn_path: str | Path) -> int:
+    """Keep FreeRouting off fixed copper of other nets with keepout areas.
+
+    FreeRouting (2.1 and 2.2) loads ``(type fix)`` / ``(type protect)`` wiring but routes other
+    nets straight through it: on the 4-layer RP2040 its wires crossed 9-34 of 45 locked fanout
+    vias, every one a short after import (ADR 0001). A keepout circle per fixed via and a
+    keepout path per fixed wire, on every signal layer the item occupies, sized by the board
+    clearance, holds other nets off. Keepouts are net-blind, so the fixed net's own new wires
+    cannot reach them either; fixed copper is complete by construction (plane fanout, locked
+    nets), so nothing needs to. Returns the number of keepouts added.
+    """
+    path = Path(dsn_path)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    st = text.find("(structure")
+    if st < 0:
+        return 0
+    signal = re.findall(r"\(layer\s+(\S+)\s+\(type\s+signal\)", text[st:])
+    m = _DSN_RULE_CLEARANCE.search(text)
+    clear = float(m.group(1)) if m else 200.0
+    dia = {name: float(d) for name, d in _DSN_VIA_DIA.findall(text)}
+    shapes: list[str] = []
+    for name, x, y in ((v[0], v[1], v[2]) for v in _DSN_FIXED_VIA.findall(text)):
+        d = dia.get(name, 700.0) + 2 * clear
+        shapes += [f'(keepout "" (circle {layer} {d:g} {x} {y}))' for layer in signal]
+    for layer, width, coords in _DSN_FIXED_WIRE.findall(text):
+        if layer in signal:
+            shapes.append(f'(keepout "" (path {layer} {float(width) + 2 * clear:g} {" ".join(coords.split())}))')
+    if not shapes:
+        return 0
+    at = text.find('(via "', st)  # after the layer definitions, before the via list
+    if at < 0:
+        return 0
+    path.write_text(text[:at] + "\n    ".join(shapes) + "\n    " + text[at:], encoding="utf-8")
+    logger.info("DSN: %d keepout(s) hold other nets off fixed copper.", len(shapes))
+    return len(shapes)
+
+
 def pad_dsn_clearances(dsn_path: str | Path, margin_mm: float) -> int:
     """Add *margin_mm* to every untyped ``(clearance N)`` rule in a Specctra DSN; returns count."""
     if margin_mm <= 0:
@@ -830,6 +914,8 @@ def export_dsn_with_ipc_widths(
         from openhac.compiler.pcb_physics import fine_pitch_net_rules_from_kicad_pro, patch_dsn_net_rules
 
         patch_dsn_net_rules(out, fine_pitch_net_rules_from_kicad_pro(pcb.with_suffix(".kicad_pro")))
+        mark_plane_layers_power(out)
+        keep_fixed_copper_clear(out)
 
         if require_dsn_widths is None:
             strict_dsn = (os.environ.get("OPENHAC_REQUIRE_DSN_WIDTHS") or "").strip().lower() in (

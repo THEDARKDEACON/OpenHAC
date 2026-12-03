@@ -719,7 +719,19 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
             if not defer_pours:
                 apply_copper_pour_intents(pcb, board, pcbnew)
             else:
-                logger.info("ABC-002: deferring copper pour intents until after autoroute.")
+                n_inner = apply_copper_pour_intents(pcb, board, pcbnew, layers="inner")
+                logger.info(
+                    "ABC-002: %d inner plane(s) placed before routing; outer copper pours deferred "
+                    "until after autoroute.", n_inner,
+                )
+            # Inner planes are reached by vias the router does not make (FreeRouting has no
+            # fanout pass): place and lock them now, before routing (ADR 0001).
+            try:
+                from openhac.compiler.plane_fanout import apply_plane_fanout
+
+                apply_plane_fanout(pcb, pcbnew, board)
+            except Exception as e:
+                logger.warning("Plane fanout skipped: %s", e)
             # Do not clamp-to-outline after legalize: silk-inflated bboxes would
             # shove parts back together (the failure mode of the old de-overlap).
         except Exception as e:

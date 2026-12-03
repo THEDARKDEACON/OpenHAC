@@ -235,3 +235,41 @@ def test_heartbeat_sleep_never_goes_negative():
     assert _sleep_slice(10.0, 9.8) == pytest.approx(0.2)
     assert _sleep_slice(10.0, 1.0) == 0.5
     time.sleep(_sleep_slice(1.0, 2.0))  # must not raise
+
+
+def test_inner_plane_layers_become_power_layers(tmp_path):
+    """ADR 0001: KiCad exports plane layers as signal layers; FreeRouting then routes on them."""
+    from openhac.compiler.autoroute_cli import mark_plane_layers_power
+
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(
+        "(pcb b\n  (structure\n"
+        "    (layer F.Cu (type signal) (property (index 0)))\n"
+        "    (layer In1.Cu (type signal) (property (index 1)))\n"
+        "    (layer In2.Cu (type signal) (property (index 2)))\n"
+        "    (layer B.Cu (type signal) (property (index 3)))\n"
+        "    (plane GND (polygon F.Cu 0  0 0 10 0 10 10))\n"
+        "    (plane GND (polygon In1.Cu 0  0 0 10 0 10 10))\n"
+        "  )\n)\n"
+    )
+    assert mark_plane_layers_power(dsn) == ["In1.Cu"]
+    text = dsn.read_text()
+    assert "(layer In1.Cu (type power)" in text
+    assert "(layer F.Cu (type signal)" in text  # outer pour: traces still run there
+    assert "(layer In2.Cu (type signal)" in text  # no plane: stays a routing layer
+    assert mark_plane_layers_power(dsn) == []  # idempotent
+
+
+def test_freerouting_config_has_profile_and_no_telemetry(tmp_path):
+    """FreeRouting 2.2 crashed headless without profile.id; analytics must stay off."""
+    import json
+
+    from openhac.compiler.autoroute_cli import _freerouting_child_env, _prepare_freerouting_user_dir
+
+    d = _prepare_freerouting_user_dir(tmp_path / "b.dsn")
+    cfg = json.loads((d / "freerouting.json").read_text())
+    assert cfg["profile"]["id"] and cfg["profile"]["allow_telemetry"] is False
+    assert cfg["usage_and_diagnostic_data"]["disable_analytics"] is True
+    env = _freerouting_child_env(d)
+    assert env["FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS"] == "true"
+    assert env["FREEROUTING__PROFILE__ALLOW_TELEMETRY"] == "false"

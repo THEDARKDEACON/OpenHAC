@@ -99,6 +99,10 @@ jobs:
       - name: Install KiCad (kicad-cli)
         run: |
           sudo apt-get update
+          # KiCad 10 from the official PPA: Ubuntu 24.04 ships 7.0, whose kicad-cli has no
+          # `pcb drc` / `sch erc`, and the benchmark baseline is recorded with KiCad 10.
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad
 
       - name: Install OpenHaC for system Python
@@ -111,6 +115,7 @@ jobs:
         env:
           KICAD_FOOTPRINT_DIR: /usr/share/kicad/footprints
           KICAD9_SYMBOL_DIR: /usr/share/kicad/symbols
+          KICAD10_SYMBOL_DIR: /usr/share/kicad/symbols
           OPENHAC_NO_NETWORK: "1"
         run: python3 scripts/ci_kicad_sch_erc_golden.py
 
@@ -122,6 +127,10 @@ jobs:
 
       - name: Install KiCad (footprints + pcbnew Python bindings)
         run: |
+          sudo apt-get update
+          # KiCad 10 from the official PPA: Ubuntu 24.04 ships 7.0, whose kicad-cli has no
+          # `pcb drc` / `sch erc`, and the benchmark baseline is recorded with KiCad 10.
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad
 
@@ -145,6 +154,10 @@ jobs:
 
       - name: Install KiCad + Java (FreeRouting)
         run: |
+          sudo apt-get update
+          # KiCad 10 from the official PPA: Ubuntu 24.04 ships 7.0, whose kicad-cli has no
+          # `pcb drc` / `sch erc`, and the benchmark baseline is recorded with KiCad 10.
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad default-jre-headless
 
@@ -171,6 +184,10 @@ jobs:
       - name: Install KiCad + Java (FreeRouting)
         run: |
           sudo apt-get update
+          # KiCad 10 from the official PPA: Ubuntu 24.04 ships 7.0, whose kicad-cli has no
+          # `pcb drc` / `sch erc`, and the benchmark baseline is recorded with KiCad 10.
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad default-jre-headless
           java -version
 
@@ -184,6 +201,7 @@ jobs:
         env:
           KICAD_FOOTPRINT_DIR: /usr/share/kicad/footprints
           KICAD9_SYMBOL_DIR: /usr/share/kicad/symbols
+          KICAD10_SYMBOL_DIR: /usr/share/kicad/symbols
           OPENHAC_NO_NETWORK: "1"
           OPENHAC_FREEROUTING_TIMEOUT_S: "300"
         run: python3 scripts/ci_validate_production.py --require-all --fetch-freerouting
@@ -198,6 +216,10 @@ jobs:
       - name: Install KiCad + Java (FreeRouting)
         run: |
           sudo apt-get update
+          # KiCad 10 from the official PPA: Ubuntu 24.04 ships 7.0, whose kicad-cli has no
+          # `pcb drc` / `sch erc`, and the benchmark baseline is recorded with KiCad 10.
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad default-jre-headless
           java -version
 
@@ -211,6 +233,7 @@ jobs:
         env:
           KICAD_FOOTPRINT_DIR: /usr/share/kicad/footprints
           KICAD9_SYMBOL_DIR: /usr/share/kicad/symbols
+          KICAD10_SYMBOL_DIR: /usr/share/kicad/symbols
           OPENHAC_NO_NETWORK: "1"
           OPENHAC_FREEROUTING_TIMEOUT_S: "600"
           OPENHAC_POUR_PAD_CONNECTION: "solid"
@@ -241,6 +264,10 @@ jobs:
       - name: Install KiCad + Java (FreeRouting) + ngspice
         run: |
           sudo apt-get update
+          # KiCad 10 from the official PPA: Ubuntu 24.04 ships 7.0, whose kicad-cli has no
+          # `pcb drc` / `sch erc`, and the benchmark baseline is recorded with KiCad 10.
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kicad default-jre-headless ngspice
           java -version
 
@@ -254,6 +281,7 @@ jobs:
         env:
           KICAD_FOOTPRINT_DIR: /usr/share/kicad/footprints
           KICAD9_SYMBOL_DIR: /usr/share/kicad/symbols
+          KICAD10_SYMBOL_DIR: /usr/share/kicad/symbols
           OPENHAC_NO_NETWORK: "1"
           OPENHAC_FREEROUTING_GUI: "0"
           # Per routing attempt; FreeRouting stops itself at 85% of this and keeps its best result.

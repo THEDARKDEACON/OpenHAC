@@ -144,12 +144,34 @@ def sync_duplicate_pad_nets(pcb, pcbnew_mod) -> int:
     return fixed
 
 
-def apply_copper_pour_intents(pcb, board, pcbnew_mod) -> int:
+def thermal_spoke_mm(zone, pcbnew_mod, floor_mm: float = 0.3) -> float:
+    """Thermal spoke width that survives the zone fill: at least the zone's minimum width."""
+    try:
+        min_mm = float(pcbnew_mod.ToMM(int(zone.GetMinThickness())))
+    except Exception:  # noqa: BLE001
+        min_mm = 0.25
+    return round(max(floor_mm, min_mm * 1.2), 3)
+
+
+def is_inner_copper(layer: str) -> bool:
+    return str(layer or "F.Cu").strip() not in ("F.Cu", "B.Cu")
+
+
+def apply_copper_pour_intents(pcb, board, pcbnew_mod, *, layers: str = "all") -> int:
     """Emit pcbnew copper zones for any declared copper pour intents (PCB-009 stretch).
+
+    *layers*: ``"all"``, ``"inner"`` (planes on inner layers) or ``"outer"`` (F.Cu / B.Cu).
+    Outer pours wait until after autoroute (ABC-002: FreeRouting skips nets that already have
+    a zone, and an outer pour does not always reach every pad). An inner plane is the
+    connection itself: it must exist before routing so the router reaches it with vias
+    instead of routing the whole net as traces (ADR 0001).
 
     Returns number of zones added.
     """
-    intents = list(getattr(board, "_copper_pour_intents", None) or [])
+    intents = [
+        r for r in list(getattr(board, "_copper_pour_intents", None) or [])
+        if layers == "all" or (is_inner_copper(str(r.get("layer") or "F.Cu")) == (layers == "inner"))
+    ]
     if not intents:
         return 0
 
@@ -229,7 +251,10 @@ def apply_copper_pour_intents(pcb, board, pcbnew_mod) -> int:
                 if hasattr(z, "SetThermalReliefGap"):
                     z.SetThermalReliefGap(int(pcbnew_mod.FromMM(0.2)))
                 if hasattr(z, "SetThermalReliefSpokeWidth"):
-                    z.SetThermalReliefSpokeWidth(int(pcbnew_mod.FromMM(0.2)))
+                    # Spokes thinner than the zone's minimum width are deleted by the filler,
+                    # which left every thermal-relief pad (all through-hole pins on a plane)
+                    # unconnected: 0.2 mm spokes under a 0.25 mm minimum.
+                    z.SetThermalReliefSpokeWidth(int(pcbnew_mod.FromMM(thermal_spoke_mm(z, pcbnew_mod))))
         except Exception as e:
             logger.debug("ABC-003 thermal relief defaults skipped: %s", e)
 

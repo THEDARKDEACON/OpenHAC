@@ -70,10 +70,78 @@ a 900 s budget; inner plane layers patched to `(type power)` in the DSN. If the 
 persist on 2.2.4 or completion stays far from target with all three fixed, that is evidence the
 router itself is a cause and the revisit trigger below applies.
 
+## Follow-up runs (2–3 Dec 2026)
+
+The three confounds above were removed: FreeRouting 2.2.4 (the version CI downloads), a 900 s
+budget, and the plane layers declared `(type power)`. Getting there exposed five defects, all
+fixed before the runs below:
+
+1. **FreeRouting 2.2.4 crashed on every headless run**: its config needs `profile.id`. It also
+   attempted to send analytics; telemetry and analytics are now off.
+2. **The first 4-layer trial had no planes while routing.** All pours were deferred until after
+   FreeRouting (ABC-002), so it routed GND and 3V3 as traces on 4 signal layers. Inner planes are
+   now placed before routing.
+3. **FreeRouting has no fanout pass** (2.2.4 has no such setting), so plane-net pads got no via
+   to their plane. OpenHaC now places locked fanout vias first (`plane_fanout.py`): 45 of 55
+   plane-net pads on this board; the rest are 0.4 mm-pitch RP2040 supply pins with no room.
+4. **FreeRouting routes other nets through fixed copper** (2.1.0 and 2.2.4, `fix` or `protect`):
+   9–34 of 45 locked vias were crossed, each a short. Keepouts around fixed copper stop it.
+5. **Thermal spokes were thinner than the zone's minimum width** and were deleted by the fill, so
+   no thermal-relief pad (every through-hole pin on a plane) connected to a pour.
+
+Also fixed on the way: attempts were scored before planes were refilled, and the delivered
+project's board rules depended on whether a schematic was generated.
+
+Same placement, FreeRouting 2.2.4, 900 s budget, one routing attempt per run, all fixes in:
+
+| Stackup | Unrouted (min / median / max, 5 runs) | Router time | Other DRC errors |
+|---|---|---|---|
+| 2 layers | 17 / 19 / 19 | 212–303 s, never at the budget | USB `skew_out_of_range` 5/5; `starved_thermal` 2 in 4/5 |
+| 4 layers, GND + 3V3 planes | 25 / 28 / 30 | 116–197 s, never at the budget | USB skew 4/5; `starved_thermal` 2–3 in 4/5 |
+
+For comparison, FreeRouting 2.1.0 on 2 layers gave 29 / 35 / 37 (table above).
+
+**Reading.**
+
+- **The router version is the largest single effect** (median 35 → 19 on the same 2-layer
+  board), and 2.1.0's in-pass exceptions are gone. CI already uses 2.2.4; local runs must too.
+- **The 4-layer Sig / GND / PWR / Sig stackup did not help completion here.** Signals still have
+  only the two outer layers, and fanout vias plus their keepouts take room there. Of 4-layer
+  run 1's 29 unrouted, 10 were plane-net pins (mostly the RP2040 3V3 pins that could not be
+  fanned out) and 19 signals, against 15 signals on 2 layers. Planes remain right for power
+  and return paths, but they are not a routability fix for this class of board.
+- **Nothing here points at the router as the remaining limit.** 2.2.4 finishes well inside its
+  budget with no exceptions. The ~15–19 signals left on 2 layers sit around the 0.4 mm QFN:
+  escape routing (L4-RTE-003 signal fanout) and placement congestion (L4-RTE-013) are the next
+  levers, so the revisit trigger below is **not** met.
+- **New honest DRC errors.** With spokes that survive the fill, 2–3 crowded decoupling-capacitor
+  pads get one spoke where KiCad requires two (`starved_thermal`). Before the fix those pads had
+  no zone connection at all and DRC did not report it. Policy choice pending: solid connection
+  for SMD pads (lower inductance, tombstoning risk on small passives), one spoke allowed, or
+  per-pad overrides / more room in placement.
+
+### Router version trade-off (decision pending)
+
+The full benchmark on FreeRouting 2.2.4 (300 s, as CI runs it) improved the hard boards and
+regressed two small ones, and an isolation run on the same code shows the version is the cause:
+
+| Board | FreeRouting 2.1.0 | FreeRouting 2.2.4 |
+|---|---|---|
+| `stm32_can_node` | 0 unconnected (2 of 2 runs) | 1 (`U4` pad 8, GND), 2 of 2 runs |
+| `sensor_hub` | 0 unconnected (2 of 2 runs) | 1 (`EN`), 2 of 2 runs |
+| `rp2040_minimal` | 21–40 across recorded runs | 17 |
+| `uno_r3` | 6–17 across recorded runs | 5 |
+
+Options: standardise on 2.1.0 (and change CI, which downloads 2.2.4), on 2.2.4 (and accept the
+two small-board losses in the baseline), or route with both and keep the better result behind
+the router interface (L4-RTE-012). The benchmark baseline is not re-recorded until this is
+decided, so the gate does not silently accept either loss.
+
 ## Consequences
 
 - Layer choice is by trial (L4-RTE-009): 2 layers when routing completes on ≥ 4 of 5 seeds,
-  otherwise 4.
+  otherwise 4. The follow-up runs show 4 layers does not raise completion on its own, so the
+  trial must compare completion, not assume 4 is better.
 - Planes and fanout (L4-RTE-010, L4-RTE-003) come before any router change.
 - **Revisit trigger:** if, with planes, fanout and the placement feedback loop in, the scorecard
   still shows the active envelope below its completion target for reasons the router itself

@@ -1204,8 +1204,24 @@ def _dsn_ipc_width_args(state: CompileState) -> tuple[dict | None, bool | None]:
 
 
 def phase_autoroute(state: CompileState) -> None:
+    """Route, keeping the compile-time board rules in the project file.
+
+    pcbnew rewrites ``design_settings.rules`` with KiCad defaults every time it saves the board
+    (SES import, deferred pours). Without a later project rewrite (``--no-schematic``) the
+    delivered project then carried 0.2 mm min track / 0 clearance, failing deliberate
+    fine-pitch tracks and loosening clearance."""
     if state.skip_layout:
         return
+    pcb = Path(state.pcb_path)
+    rules = _project_rules_snapshot(pcb) if pcb.is_file() else {}
+    try:
+        _phase_autoroute(state)
+    finally:
+        if rules and pcb.is_file():
+            _restore_project_rules(pcb, rules)
+
+
+def _phase_autoroute(state: CompileState) -> None:
     if Path(state.pcb_path).is_file():
         try:
             import pcbnew
@@ -1410,7 +1426,7 @@ def phase_autoroute(state: CompileState) -> None:
             from openhac.compiler.fab_design_settings import fill_copper_zones_file
 
             board_obj = pcbnew.LoadBoard(str(state.pcb_path))
-            n = apply_copper_pour_intents(board_obj, state.board, pcbnew)
+            n = apply_copper_pour_intents(board_obj, state.board, pcbnew, layers="outer")
             from openhac.compiler.pcb_postprocess import apply_high_current_polygons
 
             n_hi = apply_high_current_polygons(board_obj, state.board, pcbnew)
@@ -1455,6 +1471,14 @@ def _route_score(pcb_path) -> tuple | None:
         restore_kicad_pro_net_settings(pcb_path)
     except Exception as e:  # noqa: BLE001
         logger.debug("net settings restore before route scoring skipped: %s", e)
+    try:
+        # Planes connect only once zones are refilled after the SES import; unfilled, every
+        # plane connection on a 4-layer board scored as unconnected (82 vs 39 on the RP2040).
+        from openhac.compiler.fab_design_settings import fill_copper_zones_file
+
+        fill_copper_zones_file(str(pcb_path))
+    except Exception as e:  # noqa: BLE001
+        logger.debug("zone refill before route scoring skipped: %s", e)
     drc = pcb_drc_metrics(pcb_path)
     if not drc.get("drc_ran"):
         return None
