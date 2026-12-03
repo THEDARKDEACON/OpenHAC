@@ -51,6 +51,8 @@ class PlacePlan:
     power_nets: set[str] = field(default_factory=set)
     ground_nets: set[str] = field(default_factory=set)
     min_dist: list[tuple[set[str], set[str], float]] = field(default_factory=list)
+    # Centre-to-centre limits between groups (constrain_distance_max), as the verifier measures.
+    max_dist: list[tuple[set[str], set[str], float]] = field(default_factory=list)
     frozen: set[str] = field(default_factory=set)
     # Small parts the pin-affinity pass will put on their IC's pins, and which IC each serves.
     satellite_of: dict[str, str] = field(default_factory=dict)
@@ -74,6 +76,7 @@ class GlobalPlacer:
         self.inset = inset  # clearance from the outline for everything but edge connectors
         self.overflow: list[str] = []  # parts that fit nowhere inside the outline
         self.halo = halo  # room reserved around an IC for its satellites, x their own area
+        self.enforce_max = True  # relaxed only for a part no in-limit spot exists for
         self.aspect = aspect  # target width / height of the whole placement (1 = square)
         self.aspect_weight = aspect_weight
         self.connector_edges = connector_edges
@@ -155,6 +158,26 @@ class GlobalPlacer:
                     return False
             if ref in other:
                 if any(_overlap(rect, self.rects[o], dist) for o in mine if o in self.rects):
+                    return False
+        if self.enforce_max and not self._within_max(ref, rect):
+            return False
+        return True
+
+    MAX_DIST_SLACK = 0.9  # leave room for the pin-affinity pass moving a group's small parts
+
+    def _within_max(self, ref: str, rect: Rect) -> bool:
+        """The part's centre lies within the limit of the other group's placed centre."""
+        cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+        for a, b, dist in self.plan.max_dist:
+            for mine, other in ((a, b), (b, a)):
+                if ref not in mine:
+                    continue
+                placed = [self.rects[o] for o in other if o in self.rects and o != ref]
+                if not placed:
+                    continue
+                ox = (min(r[0] for r in placed) + max(r[2] for r in placed)) / 2
+                oy = (min(r[1] for r in placed) + max(r[3] for r in placed)) / 2
+                if math.hypot(cx - ox, cy - oy) > dist * self.MAX_DIST_SLACK:
                     return False
         return True
 
@@ -344,6 +367,17 @@ class GlobalPlacer:
                     break
             if pose is None and self.outline is not None:  # anywhere left on the board
                 pose = self._best(ref, self.rotations, lambda rot, ref=ref: self._grid(ref, rot))
+            if pose is None and self.plan.max_dist:
+                # No spot within a distance_max limit: place it anyway; the verifier reports it.
+                self.enforce_max = False
+                try:
+                    for extra in (0.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0):
+                        pose = self._best(ref, self.rotations, lambda rot, ref=ref, extra=extra, anchors=anchors: [
+                            p for a in anchors for p in self._beside(ref, rot, a, extra=extra)])
+                        if pose is not None:
+                            break
+                finally:
+                    self.enforce_max = True
             if pose is None:  # still nothing: step right of the whole cluster until legal
                 pose = self._overflow_pose(ref)
             self._commit(ref, *pose)
@@ -606,6 +640,14 @@ def plan_from_board(board: Any) -> PlacePlan:
                 continue
             if a and b:
                 plan.min_dist.append((a, b, d))
+        elif c.get("type") == "distance_max" and len(args) >= 3:
+            a, b = _module_refs(args[0]), _module_refs(args[1])
+            try:
+                d = float(args[2])
+            except (TypeError, ValueError):
+                continue
+            if a and b:
+                plan.max_dist.append((a, b, d))
     return plan
 
 

@@ -22,6 +22,12 @@ def _part(ref, footprint, *, mpn="", generic="", value="", nets=(), fields=None)
     return p
 
 
+@pytest.fixture(autouse=True)
+def _no_shipped_snapshot(monkeypatch):
+    """Tests decide what the supplier snapshot holds; the shipped one must not leak in."""
+    monkeypatch.setattr(src, "_snapshot", lambda: {})
+
+
 CATALOG = [
     {"mpn": "CL10B104KB8NNNC", "supplier_sku": "C14663", "package": "0603", "category": "capacitors",
      "value_norm": "100nf", "voltage_rating": 50.0, "jlc_class": "Basic", "manufacturer": "Samsung"},
@@ -103,3 +109,52 @@ def test_offline_never_guesses():
 def test_package_key_reads_families():
     assert package_key("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm") == ("SOIC", 8)
     assert package_key("R_0603_1608Metric") == ("0603", 2)
+
+
+def test_ordering_variants_are_suffixes_not_prefix_lookalikes():
+    from openhac.compiler.sourcing import is_ordering_variant
+
+    assert is_ordering_variant("24LC256-I/SN", "24LC256")
+    assert is_ordering_variant("MAX3485ESA+T", "MAX3485ESA+")
+    assert is_ordering_variant("TJA1051T/3,118", "TJA1051T")
+    assert not is_ordering_variant("LM358", "LM35")  # a different part sharing a prefix
+    assert not is_ordering_variant("24LC256", "24LC256")
+
+
+def test_offline_snapshot_lists_ordering_variants_but_never_picks_one(monkeypatch):
+    """Suffixes are vendor-specific: TJA1051T/3 is a different part (VIO pin), -MS a clone."""
+    rows = [
+        {"code": "C1", "mpn": "TJA1051T/3,118", "manufacturer": "NXP", "package": "SOIC-8", "stock": 9000, "basic": False},
+        {"code": "C2", "mpn": "TJA1051T,118", "manufacturer": "NXP", "package": "SOIC-8", "stock": 500, "basic": False},
+    ]
+    monkeypatch.setattr(src, "_snapshot", lambda: {"TJA1051T": rows})
+    r = source_part(_part("U1", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", mpn="TJA1051T"), [], network=False)
+    assert r.code == "" and "TJA1051T,118 (C2, NXP)" in r.note and r.query_mpn == "TJA1051T"
+    exact = source_part(_part("U1", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", mpn="TJA1051T,118"), [], network=False)
+    monkeypatch.setattr(src, "_snapshot", lambda: {"TJA1051T,118": rows})
+    exact = source_part(_part("U1", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", mpn="TJA1051T,118"), [], network=False)
+    assert (exact.how, exact.code) == ("snapshot", "C2")
+
+
+def test_parametric_passive_picks_a_rated_stable_basic_part():
+    from openhac.compiler.sourcing import pick_passive
+
+    rows = [
+        {"code": "C1", "mpn": "Y5V-1U", "stock": 9e6, "basic": True, "voltage": 50.0, "dielectric": "Y5V"},
+        {"code": "C2", "mpn": "X5R-1U-10V", "stock": 9e6, "basic": True, "voltage": 10.0, "dielectric": "X5R"},
+        {"code": "C3", "mpn": "X5R-1U-50V", "stock": 1e6, "basic": True, "voltage": 50.0, "dielectric": "X5R"},
+        {"code": "C4", "mpn": "X7R-1U-50V", "stock": 5e6, "basic": False, "voltage": 50.0, "dielectric": "X7R"},
+    ]
+    assert pick_passive(rows, "C", 1e-6, need_v=12.0)["code"] == "C3"  # 10 V too low, Y5V never
+    load = [{"code": "C5", "mpn": "X7R-22P", "stock": 1e6, "basic": True, "voltage": 50.0, "dielectric": "X7R"},
+            {"code": "C6", "mpn": "C0G-22P", "stock": 10, "basic": False, "voltage": 50.0, "dielectric": "NP0"}]
+    assert pick_passive(load, "C", 22e-12, need_v=None)["code"] == "C6"  # below 1 nF: C0G only
+
+
+def test_generic_passive_falls_back_to_the_supplier_snapshot(monkeypatch):
+    rows = [{"code": "C15849", "mpn": "CL10A105KB8NNNC", "manufacturer": "Samsung", "package": "0603",
+             "stock": 100, "basic": True, "voltage": 50.0, "dielectric": "X5R", "describe": "1uF 50V X5R 0603"}]
+    monkeypatch.setattr(src, "_snapshot", lambda: {"C:1e-06:0603": rows})
+    cap = _part("C9", "Capacitor_SMD:C_0603_1608Metric", mpn="C_BULK_1U", generic="C_BULK_1U")
+    r = source_part(cap, [], network=False)
+    assert (r.how, r.code, r.mpn) == ("snapshot-value", "C15849", "CL10A105KB8NNNC")

@@ -41,6 +41,8 @@ class Sourced:
     code: str = ""
     how: str = ""  # kept | catalog-mpn | catalog-value | jlc-search | none
     mpn: str = ""
+    query_mpn: str = ""  # the MPN the part asked for (refresh_supplier_snapshot reads it)
+    query_value: str = ""  # "C:1e-06:0603" for a generic passive (refresh_supplier_snapshot reads it)
     manufacturer: str = ""
     note: str = ""
     candidates: list[str] = field(default_factory=list)
@@ -97,7 +99,7 @@ def packages_agree(package: str, footprint: str) -> bool | None:
 # -- catalog ----------------------------------------------------------------------------
 
 
-def _catalog() -> list[dict]:
+def _catalog(*, include_quarantined: bool = False) -> list[dict]:
     from openhac.database.db_manager import resolve_db_path
 
     try:
@@ -111,7 +113,22 @@ def _catalog() -> list[dict]:
     except Exception as e:  # noqa: BLE001 - no catalog: nothing to match against
         logger.debug("sourcing: catalog unavailable: %s", e)
         return []
-    return [r for r in rows if _LCSC.match(str(r.get("supplier_sku") or "").strip())]
+    bad = {} if include_quarantined else _quarantine()
+    return [r for r in rows if _LCSC.match(str(r.get("supplier_sku") or "").strip())
+            and _norm_mpn(r.get("mpn")) not in bad.get(str(r.get("supplier_sku") or "").strip(), set())]
+
+
+def _quarantine() -> dict[str, set[str]]:
+    """(code -> catalog MPNs) JLC contradicts (``scripts/audit_catalog_codes.py``): never used."""
+    from pathlib import Path as _P
+
+    p = _P(__file__).resolve().parents[1] / "database" / "catalog_quarantine.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {code: {_norm_mpn(m) for m in v.get("catalog_mpns") or []}
+            for code, v in (data.get("quarantined") or {}).items()}
 
 
 def _norm_mpn(m: str) -> str:
@@ -152,15 +169,41 @@ def _same(a: float, b: float) -> bool:
 # -- network ----------------------------------------------------------------------------
 
 
+_VARIANT_SUFFIXES = ("T", "TR", "R")
+
+
+def is_ordering_variant(candidate: str, base: str) -> bool:
+    """``24LC256-I/SN`` for ``24LC256``, ``MAX3485ESA+T`` for ``MAX3485ESA+``: the base part
+    number followed by a separator or a tape-and-reel suffix. Not a different part that only
+    shares a prefix (``LM358`` is not a variant of ``LM35``)."""
+    c, b = _norm_mpn(candidate), _norm_mpn(base)
+    if not b or not c.startswith(b) or c == b:
+        return False
+    rest = c[len(b):]
+    return rest[0] in "-/#_.," or rest in _VARIANT_SUFFIXES
+
+
+def _snapshot() -> dict[str, list[dict]]:
+    """Supplier rows recorded online (``scripts/refresh_supplier_snapshot.py``), used offline."""
+    from pathlib import Path as _P
+
+    p = _P(__file__).resolve().parents[1] / "database" / "supplier_snapshot.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: list(v.get("rows") or []) for k, v in (data.get("entries") or {}).items()}
+
+
 def _jlc_by_mpn(mpn: str) -> list[dict]:
-    """JLC PCBA parts search rows whose MPN is exactly *mpn* (cached)."""
+    """JLC PCBA parts search rows whose MPN is *mpn* or an ordering variant of it (cached)."""
     import urllib.request
 
     from openhac.database.vendor_apis import JLCPCBAPI, get_api_cache
     from openhac.version_info import user_agent
 
     cache = get_api_cache()
-    hit = cache.get("jlcpcb_mpn", mpn)
+    hit = cache.get("jlcpcb_mpn2", mpn)
     if hit is not None:
         return list(hit.get("rows") or [])
     body = json.dumps({"currentPage": 1, "pageSize": 25, "keyword": mpn, "searchType": 2}).encode()
@@ -172,7 +215,8 @@ def _jlc_by_mpn(mpn: str) -> list[dict]:
         data = json.loads(resp.read().decode())
     rows = []
     for r in ((data.get("data") or {}).get("componentPageInfo") or {}).get("list") or []:
-        if _norm_mpn(r.get("componentModelEn")) == _norm_mpn(mpn):
+        model = str(r.get("componentModelEn") or "")
+        if _norm_mpn(model) == _norm_mpn(mpn) or is_ordering_variant(model, mpn):
             rows.append({
                 "code": str(r.get("componentCode") or ""),
                 "mpn": str(r.get("componentModelEn") or ""),
@@ -181,8 +225,91 @@ def _jlc_by_mpn(mpn: str) -> list[dict]:
                 "stock": int(r.get("stockCount") or 0),
                 "basic": str(r.get("componentLibraryType") or "").lower() == "base",
             })
-    cache.set("jlcpcb_mpn", mpn, {"rows": rows})
+    cache.set("jlcpcb_mpn2", mpn, {"rows": rows})
     return rows
+
+
+_PASSIVE_VALUE = {
+    "C": re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*([pnuµm]?)F(?![\w])"),
+    "R": re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*([mkKM]?)(?:Ω|ohm)", re.IGNORECASE),
+}
+_SCALE = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0, "k": 1e3, "K": 1e3, "M": 1e6}
+_DIELECTRIC = re.compile(r"\b(C0G|NP0|X5R|X7R|X6S|X7S|X8R|Y5V|Z5U)\b", re.IGNORECASE)
+
+
+def passive_key(kind: str, value: float, size: str) -> str:
+    return f"{kind}:{value:.6g}:{size}"
+
+
+def _keyword(kind: str, value: float, size: str) -> str:
+    from openhac.schematic.values import format_eng
+
+    return f"{format_eng(value, 'F' if kind == 'C' else 'Ω').replace('µ', 'u')} {size}"
+
+
+def _jlc_passives(kind: str, value: float, size: str) -> list[dict]:
+    """JLC rows of this kind, exact value and package (cached): value, voltage, dielectric
+    parsed from JLC's own description."""
+    import urllib.request
+
+    from openhac.database.vendor_apis import JLCPCBAPI, get_api_cache
+    from openhac.version_info import user_agent
+
+    key = passive_key(kind, value, size)
+    cache = get_api_cache()
+    hit = cache.get("jlcpcb_passive", key)
+    if hit is not None:
+        return list(hit.get("rows") or [])
+    body = json.dumps({"currentPage": 1, "pageSize": 40, "keyword": _keyword(kind, value, size),
+                       "searchType": 2}).encode()
+    req = urllib.request.Request(
+        JLCPCBAPI.DEFAULT_SMT_SEARCH_URL, data=body, method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": user_agent()},
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        data = json.loads(resp.read().decode())
+    rows = []
+    for r in ((data.get("data") or {}).get("componentPageInfo") or {}).get("list") or []:
+        desc = str(r.get("describe") or "")
+        if str(r.get("componentSpecificationEn") or "") != size:
+            continue
+        if ("Capacitor" if kind == "C" else "Resistor") not in str(r.get("componentTypeEn") or ""):
+            continue
+        m = _PASSIVE_VALUE[kind].search(desc)
+        if not m or not _same(float(m.group(1)) * _SCALE[m.group(2)], value):
+            continue
+        volts = _VOLTS.search(desc)
+        diel = _DIELECTRIC.search(desc)
+        rows.append({
+            "code": str(r.get("componentCode") or ""), "mpn": str(r.get("componentModelEn") or ""),
+            "manufacturer": str(r.get("componentBrandEn") or ""), "package": size,
+            "stock": int(r.get("stockCount") or 0),
+            "basic": str(r.get("componentLibraryType") or "").lower() == "base",
+            "voltage": float(volts.group(1)) if volts else None,
+            "dielectric": diel.group(1).upper() if diel else "", "describe": desc,
+        })
+    cache.set("jlcpcb_passive", key, {"rows": rows})
+    return rows
+
+
+def pick_passive(rows: list[dict], kind: str, value: float, need_v: float | None) -> dict | None:
+    """Best in-stock row: rated for the rail, a stable dielectric (C0G/NP0 below 1 nF, never
+    Y5V/Z5U), JLC Basic first, then most stock."""
+    ok = []
+    for r in rows:
+        if int(r.get("stock") or 0) <= 0:
+            continue
+        if kind == "C":
+            if need_v is not None and (r.get("voltage") is None or float(r["voltage"]) < need_v):
+                continue
+            d = str(r.get("dielectric") or "").upper().replace("NP0", "C0G")
+            if value < 1e-9 and d != "C0G":
+                continue
+            if d in ("Y5V", "Z5U") or (value >= 1e-9 and d not in ("C0G", "X5R", "X7R", "X6S", "X7S", "X8R")):
+                continue
+        ok.append(r)
+    ok.sort(key=lambda r: (not r.get("basic"), -int(r.get("stock") or 0), r["code"]))
+    return ok[0] if ok else None
 
 
 # -- resolution -------------------------------------------------------------------------
@@ -257,6 +384,7 @@ def source_part(part: Any, catalog: list[dict], *, network: bool,
     generic = str(comp.get("generic_name") or getattr(part, "value", "") or "")
     if kind and mpn == generic:
         mpn = ""  # a generic chip passive (C_DEC_100N): matched by value below
+    res.query_mpn = mpn
 
     def accept(row_code: str, row_mpn: str, package: str, how: str, mfr: str = "") -> bool:
         agree = packages_agree(package, footprint)
@@ -279,20 +407,36 @@ def source_part(part: Any, catalog: list[dict], *, network: bool,
             if accept(r["supplier_sku"], r["mpn"], str(r.get("package") or r.get("kicad_footprint") or ""),
                       "catalog-mpn", str(r.get("manufacturer") or "")):
                 return res
-        if network and not res.note:
+        if res.note:
+            res.how = "none"
+            return res
+        source, rows2 = "snapshot", _snapshot().get(_norm_mpn(mpn))
+        if rows2 is None and network:
+            source = "jlc-search"
             try:
-                rows2 = [r for r in _jlc_by_mpn(mpn) if r["stock"] > 0]
+                rows2 = _jlc_by_mpn(mpn)
             except Exception as e:  # noqa: BLE001 - offline / rate-limited: report, do not guess
                 res.note = f"JLC search failed: {e}"
-                rows2 = []
-            res.candidates = [f"{r['code']} {r['mpn']} {r['package']} stock {r['stock']}" for r in rows2[:5]]
-            for r in sorted(rows2, key=lambda r: (not r["basic"], -r["stock"], r["code"])):
-                if accept(r["code"], r["mpn"], r["package"], "jlc-search", r["manufacturer"]):
-                    return res
-            if not rows2 and not res.note:
-                res.note = f"no in-stock JLC part with MPN {mpn}"
-        elif not network and not res.note:
-            res.note = f"MPN {mpn} not in the catalog; JLC search needs network"
+        if rows2 is None:
+            res.note = res.note or f"MPN {mpn} not in the catalog or the supplier snapshot; JLC search needs network"
+            res.how = "none"
+            return res
+        stocked = [r for r in rows2 if int(r.get("stock") or 0) > 0]
+        exact = [r for r in stocked if _norm_mpn(r["mpn"]) == _norm_mpn(mpn)]
+        variants = [r for r in stocked if is_ordering_variant(r["mpn"], mpn)]
+        res.candidates = [f"{r['code']} {r['mpn']} {r['package']} stock {r['stock']}" for r in (exact + variants)[:6]]
+        for r in sorted(exact, key=lambda r: (not r.get("basic"), -int(r.get("stock") or 0), r["code"])):
+            if accept(r["code"], r["mpn"], r["package"], source, r.get("manufacturer", "")):
+                return res
+        # Never pick an ordering variant: suffixes are vendor-specific and can change the part
+        # (TJA1051T/3 adds a VIO pin; "-MS", "(UMW)" are other makers' clones). List the ones in
+        # the footprint's package so the design can name the full ordering MPN.
+        fits = [r for r in variants if packages_agree(r["package"], footprint) is not False]
+        if not res.note:
+            res.note = f"no in-stock part with exactly MPN {mpn}"
+            if fits:
+                res.note += ("; ordering variants in stock (name the full MPN in the design): "
+                             + ", ".join(f"{r['mpn']} ({r['code']}, {r['manufacturer']})" for r in fits[:4]))
         res.how = "none"
         return res
 
@@ -311,8 +455,22 @@ def source_part(part: Any, catalog: list[dict], *, network: bool,
         for r in rows:
             if accept(r["supplier_sku"], r["mpn"], size.group(1), "catalog-value", str(r.get("manufacturer") or "")):
                 return res
+        # Not in the catalog: the supplier's own parts, parametrically (L4-PRT-003).
+        res.query_value = passive_key(kind, value, size.group(1))
+        source, prow = "snapshot-value", _snapshot().get(res.query_value)
+        if prow is None and network:
+            source = "jlc-value"
+            try:
+                prow = _jlc_passives(kind, value, size.group(1))
+            except Exception as e:  # noqa: BLE001
+                res.note = f"JLC search failed: {e}"
+        best = pick_passive(prow or [], kind, value, need) if prow is not None else None
+        if best is not None and accept(best["code"], best["mpn"], size.group(1), source, best.get("manufacturer", "")):
+            res.note = str(best.get("describe") or "")[:120]
+            return res
         rating = f" rated >= {need:g} V" if need is not None else ""
-        res.note = res.note or f"no catalog {kind} {value:g}{rating} in {size.group(1)}"
+        res.note = res.note or (f"no {kind} {value:g}{rating} in {size.group(1)} in the catalog"
+                                + (" or the supplier" if prow is not None else "; supplier search needs network"))
     else:
         res.note = "no MPN and not a single-value chip passive"
     res.how = "none"
@@ -332,20 +490,24 @@ def source_board(board: Any, out_dir: "str | os.PathLike[str] | None" = None, pr
     for part in sorted(circuit_parts_from_board(board), key=lambda p: str(getattr(p, "ref", ""))):
         if str(_fields(part).get("DNP") or "").lower() in ("yes", "true", "1"):
             continue
+        sym = str(_fields(part).get("kicad_symbol") or getattr(part, "lib_id", "") or getattr(part, "name", ""))
+        if "PWR_FLAG" in sym.upper() or str(getattr(part, "ref", "")).startswith("#"):
+            continue  # schematic-only: never bought or placed
         res = source_part(part, catalog, network=network, rails=rails)
         results.append(res)
         if res.code and res.how != "kept":
             f = _fields(part)
             f["Supplier_SKU"] = res.code
             f["OpenHaC_Sourcing"] = f"{res.how}: {res.mpn}"
-            if res.how == "catalog-value":
+            if res.how in ("catalog-value", "jlc-value", "snapshot-value"):
                 f["MPN"] = res.mpn
                 if res.manufacturer:
                     f["Manufacturer"] = res.manufacturer
     found = sum(1 for r in results if r.code)
     logger.info("Sourcing: %d/%d parts have an LCSC code (%s)", found, len(results),
                 ", ".join(f"{k} {sum(1 for r in results if r.how == k)}"
-                          for k in ("kept", "catalog-mpn", "catalog-value", "jlc-search")))
+                          for k in ("kept", "catalog-mpn", "catalog-value", "snapshot", "snapshot-value",
+                                    "jlc-search", "jlc-value")))
     for r in results:
         if not r.code and "disagree" in r.note:
             logger.warning("Sourcing %s: %s", r.ref, r.note)

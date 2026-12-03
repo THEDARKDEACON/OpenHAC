@@ -55,6 +55,7 @@ def _led(name: str) -> Component:
         {
             "generic_name": name,
             "category": "LED",
+            "mpn": "KT-0603R",  # red 0603, JLC Basic C2286
             "kicad_symbol": "Device:LED",
             "kicad_footprint": "LED_SMD:LED_0603_1608Metric",
             "pinout_json": '[{"num":"1","name":"K","type":"passive"},{"num":"2","name":"A","type":"passive"}]',

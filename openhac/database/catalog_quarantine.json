@@ -1,0 +1,358 @@
+{
+  "schema": "openhac.catalog_quarantine.v1",
+  "checked": "2026-12-03",
+  "codes_checked": 462,
+  "codes_unknown_to_jlc": [
+    "C15629",
+    "C15851",
+    "C15852",
+    "C15853",
+    "C15854"
+  ],
+  "quarantined": {
+    "C107270": {
+      "jlc_mpn": "EM78P372NSO20J",
+      "jlc_package": "SOP-20-300mil",
+      "catalog_mpns": [
+        "GRM1555C1H120JZ01D"
+      ]
+    },
+    "C110414": {
+      "jlc_mpn": "US1MG",
+      "jlc_package": "SMA",
+      "catalog_mpns": [
+        "C110414"
+      ]
+    },
+    "C123456": {
+      "jlc_mpn": "0402F224Z100CT",
+      "jlc_package": "0402",
+      "catalog_mpns": [
+        "XT60-M"
+      ]
+    },
+    "C125088": {
+      "jlc_mpn": "LTST-C150TBKT",
+      "jlc_package": "1206",
+      "catalog_mpns": [
+        "LED_BLUE_0603"
+      ]
+    },
+    "C125093": {
+      "jlc_mpn": "LTST-C190GKT",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "LED_GREEN_0603"
+      ]
+    },
+    "C130026": {
+      "jlc_mpn": "TCA9548APWR",
+      "jlc_package": "TSSOP-24",
+      "catalog_mpns": [
+        "LDL1117S33R"
+      ]
+    },
+    "C132146": {
+      "jlc_mpn": "10A10",
+      "jlc_package": "R-6",
+      "catalog_mpns": [
+        "TJA1051T/3"
+      ]
+    },
+    "C14663": {
+      "jlc_mpn": "CC0603KRX7R9BB104",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "CL10B104KB8NNNC"
+      ]
+    },
+    "C1525": {
+      "jlc_mpn": "CL05B104KO5NNNC",
+      "jlc_package": "0402",
+      "catalog_mpns": [
+        "GRM155R71C104KA88D"
+      ]
+    },
+    "C15849": {
+      "jlc_mpn": "CL10A105KB8NNNC",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "C15849"
+      ]
+    },
+    "C165948": {
+      "jlc_mpn": "TYPE-C-31-M-12",
+      "jlc_package": "SMD",
+      "catalog_mpns": [
+        "C165948"
+      ]
+    },
+    "C17512": {
+      "jlc_mpn": "0805W8F1963T5E",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "RC0805FR-071KL"
+      ]
+    },
+    "C17513": {
+      "jlc_mpn": "0805W8F1001T5E",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "RC0805FR-0710KL"
+      ]
+    },
+    "C17520": {
+      "jlc_mpn": "0805W8F2201T5E",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "RC0805FR-07100KL"
+      ]
+    },
+    "C17521": {
+      "jlc_mpn": "0805W8F220KT5E",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "RC0805FR-07120RL"
+      ]
+    },
+    "C17522": {
+      "jlc_mpn": "0805W8F2321T5E",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "RC0805FR-0749RL"
+      ]
+    },
+    "C17523": {
+      "jlc_mpn": "0805W8F2371T5E",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "RC0805FR-071RL"
+      ]
+    },
+    "C18980": {
+      "jlc_mpn": "WJ15EDGK-3.81-12P-14-00A",
+      "jlc_package": "P=3.81mm",
+      "catalog_mpns": [
+        "F0805"
+      ]
+    },
+    "C19357": {
+      "jlc_mpn": "1N4007 Tape",
+      "jlc_package": "A-405",
+      "catalog_mpns": [
+        "1N4007 \u7f16\u5e26"
+      ]
+    },
+    "C2040": {
+      "jlc_mpn": "RP2040",
+      "jlc_package": "LQFN-56(7x7)",
+      "catalog_mpns": [
+        "C2040"
+      ]
+    },
+    "C21190": {
+      "jlc_mpn": "0603WAF1001T5E",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "RC0603FR-071KL"
+      ]
+    },
+    "C2191168": {
+      "jlc_mpn": "C0805X240M8HAC7800",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "ICM-42688-P"
+      ]
+    },
+    "C2286": {
+      "jlc_mpn": "KT-0603R",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "19-217/GHC-YR1S2/3T",
+        "C2286"
+      ]
+    },
+    "C2293": {
+      "jlc_mpn": "KT-0805B",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "C2293"
+      ]
+    },
+    "C22998": {
+      "jlc_mpn": "0603WAF3571T5E",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "C22998"
+      ]
+    },
+    "C23149": {
+      "jlc_mpn": "0603WAF3740T5E",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "RC0805FR-074K7L"
+      ]
+    },
+    "C23150": {
+      "jlc_mpn": "0603WAF3903T5E",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "RC0805FR-075K1L"
+      ]
+    },
+    "C249742": {
+      "jlc_mpn": "VEU221M1ETR-1010",
+      "jlc_package": "SMD,D10xL10mm",
+      "catalog_mpns": [
+        "A2005WR-2x5P"
+      ]
+    },
+    "C25804": {
+      "jlc_mpn": "0603WAF1002T5E",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "RC0603FR-07100KL"
+      ]
+    },
+    "C25818": {
+      "jlc_mpn": "0603WAF4533T5E",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "RC0603FR-0732K4L"
+      ]
+    },
+    "C25905": {
+      "jlc_mpn": "0402WGF5101TCE",
+      "jlc_package": "0402",
+      "catalog_mpns": [
+        "RC0402FR-075K1L"
+      ]
+    },
+    "C2884834": {
+      "jlc_mpn": "DPL-10RS",
+      "jlc_package": "Plugin,P=2.54mm",
+      "catalog_mpns": [
+        "TL3342F160QG"
+      ]
+    },
+    "C347222": {
+      "jlc_mpn": "AMS1117-3.3",
+      "jlc_package": "SOT-223",
+      "catalog_mpns": [
+        "AMS1117-5.0"
+      ]
+    },
+    "C440198": {
+      "jlc_mpn": "GRM21BR61H106KE43L",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "GRM21BR61C106KE15L"
+      ]
+    },
+    "C52923": {
+      "jlc_mpn": "CL05A105KA5NQNC",
+      "jlc_package": "0402",
+      "catalog_mpns": [
+        "C52923"
+      ]
+    },
+    "C529596": {
+      "jlc_mpn": "ESP32-WROVER(IPEX 4MB)",
+      "jlc_package": "SMD,31.4x18mm",
+      "catalog_mpns": [
+        "ESP32-WROOM-32E (8MB)"
+      ]
+    },
+    "C59461": {
+      "jlc_mpn": "CL10A226MQ8NRNC",
+      "jlc_package": "0603",
+      "catalog_mpns": [
+        "GRM21BR61C226ME44L"
+      ]
+    },
+    "C60458": {
+      "jlc_mpn": "ST16C554DIQ64-F",
+      "jlc_package": "TQFP-64(10x10)",
+      "catalog_mpns": [
+        "RC0402FR-0727RL"
+      ]
+    },
+    "C60491": {
+      "jlc_mpn": "RC0402FR-07100KL",
+      "jlc_package": "0402",
+      "catalog_mpns": [
+        "RC0402FR-0710KL"
+      ]
+    },
+    "C6186": {
+      "jlc_mpn": "AMS1117-3.3",
+      "jlc_package": "SOT-223",
+      "catalog_mpns": [
+        "C6186"
+      ]
+    },
+    "C7518": {
+      "jlc_mpn": "UPD4584G-E1",
+      "jlc_package": "SOIC-14-150mil",
+      "catalog_mpns": [
+        "USBLC6-2SC6"
+      ]
+    },
+    "C7846": {
+      "jlc_mpn": "SN74LVC245ADBRG4",
+      "jlc_package": "SSOP-20-208mil",
+      "catalog_mpns": [
+        "STM32F407VET6"
+      ]
+    },
+    "C7862": {
+      "jlc_mpn": "SN74LVC573ADBRG4",
+      "jlc_package": "SSOP-20-208mil",
+      "catalog_mpns": [
+        "STM32F405RGT6"
+      ]
+    },
+    "C7950": {
+      "jlc_mpn": "LM358DR2G",
+      "jlc_package": "SOIC-8",
+      "catalog_mpns": [
+        "LM358DR"
+      ]
+    },
+    "C840839": {
+      "jlc_mpn": "MDD3415",
+      "jlc_package": "SOT-23",
+      "catalog_mpns": [
+        "AO3415"
+      ]
+    },
+    "C84718": {
+      "jlc_mpn": "CL21F475ZOFNNNE",
+      "jlc_package": "0805",
+      "catalog_mpns": [
+        "GRM188R61E475KE21D"
+      ]
+    },
+    "C92489": {
+      "jlc_mpn": "BME280",
+      "jlc_package": "LGA-8(2.5x2.5)",
+      "catalog_mpns": [
+        "C92489"
+      ]
+    },
+    "C96123": {
+      "jlc_mpn": "CL31A476MPHNNNE",
+      "jlc_package": "1206",
+      "catalog_mpns": [
+        "GRM32ER61E476ME15L"
+      ]
+    },
+    "C97521": {
+      "jlc_mpn": "W25Q128JVSIQ",
+      "jlc_package": "SOIC-8-208mil",
+      "catalog_mpns": [
+        "C97521"
+      ]
+    }
+  }
+}

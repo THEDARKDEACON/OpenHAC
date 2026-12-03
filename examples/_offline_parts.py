@@ -78,13 +78,14 @@ C_0603 = lambda name, val="100nF": offline_part(
     description=f"Capacitor {val} 0603",
 )
 
-LED_0805 = lambda name: offline_part(
+LED_0805 = lambda name, mpn="KT-0805G": offline_part(  # green 0805, JLC Basic C2297
     generic_name=name,
     footprint="LED_SMD:LED_0805_2012Metric",
     pins={1: ("K", "passive"), 2: ("A", "passive")},
     category="LED",
     symbol="Device:LED",
     package="0805",
+    mpn=mpn,
     description="LED 0805",
 )
 
@@ -211,7 +212,7 @@ EEPROM_24LC256 = offline_part(
     category="Memory",
     symbol="Memory_EEPROM:24LC256",
     package="SOIC-8",
-    mpn="24LC256",
+    mpn="24LC256-I/SN",  # SOIC-8 ordering code; "24LC256" alone names no orderable part
     description="I2C EEPROM 256Kbit",
 )
 
@@ -233,7 +234,7 @@ TJA1051 = offline_part(
     category="Interface",
     symbol="Interface_CAN_LIN:TJA1051",
     package="SOIC-8",
-    mpn="TJA1051T",
+    mpn="TJA1051T/3,118",  # the /3 variant: pin 5 is VIO, as wired here (plain TJA1051T has none)
     description="High-speed CAN transceiver",
 )
 
@@ -312,6 +313,7 @@ HEADER_1x04 = offline_part(
     category="Connector",
     symbol="Connector:Conn_01x04_Pin",
     package="PinHeader",
+    mpn="PZ254V-11-04P",  # XFCN 1x4 2.54 mm, LCSC C2691448
     description="1x4 pin header",
 )
 
@@ -390,7 +392,7 @@ ESP32_C3_WROOM02 = offline_part(
     category="MCU",
     symbol="RF_Module:ESP32-C3-WROOM-02",
     package="ESP32-C3-WROOM-02",
-    mpn="ESP32-C3-WROOM-02",
+    mpn="ESP32-C3-WROOM-02-N4",  # 4 MB flash; the base name is not an orderable part
     description="Espressif ESP32-C3-WROOM-02 module",
 )
 
@@ -1174,6 +1176,7 @@ HEADER_1x03 = offline_part(
     category="Connector",
     symbol="Connector:Conn_01x03_Pin",
     package="PinHeader",
+    mpn="PZ254V-11-03P",  # XFCN, LCSC C2937625
     description="1x3 pin header",
 )
 
@@ -1184,6 +1187,7 @@ HEADER_1x20 = offline_part(
     category="Connector",
     symbol="Connector:Conn_01x20_Pin",
     package="PinHeader",
+    mpn="PZ254V-11-20P",  # XFCN, LCSC C22465880
     description="1x20 pin header",
 )
 
@@ -1362,6 +1366,8 @@ R_PACK4 = lambda name, ohms="10k": offline_part(  # noqa: E731 - same style as t
     category="Resistor",
     symbol="Device:R_Pack04",
     package="4x0603",
+    # UNI-ROYAL 4D03 convex arrays, JLC Basic (C20197 / C29718); other values name none.
+    mpn={"1k": "4D03WGJ0102T5E", "10k": "4D03WGJ0103T5E"}.get(str(ohms), ""),
     description=f"Resistor array 4x {ohms}, convex 4x0603",
 )
 
@@ -1378,11 +1384,12 @@ DIODE_SMA = offline_part(
 
 CP_ELEC_47U = lambda name: offline_part(  # noqa: E731
     generic_name=name,
-    footprint="Capacitor_SMD:CP_Elec_6.3x5.8",
+    footprint="Capacitor_SMD:CP_Elec_6.3x5.4",  # the stocked 47 uF / 25 V part is 6.3 x 5.4 mm
     pins={1: ("+", "passive"), 2: ("-", "passive")},
     category="Capacitor",
     symbol="Device:C_Polarized",
-    package="6.3x5.8",
+    package="6.3x5.4",
+    mpn="RVT1E470M0605",  # LCSC C72521 / C30034
     description="Aluminium electrolytic 47uF 25V",
 )
 
@@ -1393,6 +1400,7 @@ HEADER_2x03 = offline_part(
     category="Connector",
     symbol="Connector_Generic:Conn_02x03_Odd_Even",
     package="PinHeader",
+    mpn="2.54-2*3PPin",  # LCSC C65114, through-hole vertical
     description="2x3 ICSP header",
 )
 
@@ -1405,6 +1413,8 @@ def socket_1xn(n: int) -> dict:
         category="Connector",
         symbol=f"Connector_Generic:Conn_01x{n:02d}",
         package="PinSocket",
+        # HCTL PM254 sockets (LCSC C2897369 / C2897371 / C2897373); other lengths name none.
+        mpn={6: "PM254-1-06-Z-8.5", 8: "PM254-1-08-Z-8.5", 10: "PM254-1-10-Z-8.5"}.get(n, ""),
         description=f"1x{n} female header (shield connector)",
     )
 
