@@ -40,6 +40,13 @@ def _declared_voltages(board) -> dict[str, float]:
     return out
 
 
+HV_TABLE_WARNING = (
+    "L4-STD-002: creepage / clearance spacing comes from approximate tables that have not been "
+    "rebuilt from IEC 60664-1 / IPC-2221B and may be too small; have the spacing checked by a "
+    "qualified engineer before building anything above 60 Vdc / 30 Vrms"
+)
+
+
 def check_hv_declarations(board, *, fabrication: bool = False) -> list[str]:
     """HV-003: boards above 60 Vdc / 30 Vrms need domain voltage declarations."""
     qg = getattr(board, "quality_gates", None) or {}
@@ -56,6 +63,11 @@ def check_hv_declarations(board, *, fabrication: bool = False) -> list[str]:
 
     messages: list[str] = []
     if max_v >= HV_DC_THRESHOLD or max_v >= HV_RMS_THRESHOLD:
+        # L4-STD-002: the creepage / clearance tables are approximations not yet rebuilt from
+        # IEC 60664-1 and IPC-2221B (column labels and interpolation are unverified). Never let
+        # a high-voltage board pass without saying so.
+        board._hv_table_warning = HV_TABLE_WARNING  # type: ignore[attr-defined]
+        logger.warning("%s (board up to %g V)", HV_TABLE_WARNING, max_v)
         if len(volts) < 2 and require:
             msg = (
                 f"HV-003: supply {max_v:g} V exceeds {HV_DC_THRESHOLD:g} Vdc / "

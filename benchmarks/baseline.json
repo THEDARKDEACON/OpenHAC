@@ -67,7 +67,11 @@
       "parts": 20,
       "placed": 20,
       "fab_files_ok": true,
-      "fab_ok": [],
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
       "asm_ok": [
         "generic"
       ],
@@ -138,7 +142,11 @@
       "parts": 21,
       "placed": 21,
       "fab_files_ok": true,
-      "fab_ok": [],
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
       "asm_ok": [
         "generic"
       ],

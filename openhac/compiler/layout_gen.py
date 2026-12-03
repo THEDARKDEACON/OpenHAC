@@ -638,6 +638,11 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
                 from openhac.compiler.pcb_physics import apply_fab_via_floor
 
                 apply_fab_via_floor(pcb, board, pcbnew)
+                # Library footprints can carry holes the fab cannot drill (ESP32-C3-WROOM-02
+                # thermal vias at 0.2 mm): enlarge them where safe, report the rest.
+                from openhac.compiler.fab_holes import fit_footprint_holes
+
+                fit_footprint_holes(pcb, pcbnew, board)
             except Exception as e:
                 try:
                     goal = str(getattr(board, "effective_compile_goal", lambda: "")()).strip().lower()

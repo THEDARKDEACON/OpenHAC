@@ -152,6 +152,8 @@ def generate_design_report(
     lines.append("")
     lines.append("- Review thermal rows marked FAIL / missing θJA.")
     lines.append("- Confirm creepage/clearance for any supply > 60 Vdc (HV-001).")
+    if getattr(board, "_hv_table_warning", ""):
+        lines.append(f"- **{board._hv_table_warning}.**")
     lines.append("- Diff-pair / impedance intents require router honouring (SIG-011).")
     lines.append("")
 

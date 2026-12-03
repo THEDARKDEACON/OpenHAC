@@ -112,6 +112,12 @@ Notable changes to OpenHaC. The package version in `pyproject.toml` is canonical
 - **Starved thermal reliefs fixed per pad.** After routing, the pads KiCad's DRC reports as `starved_thermal` (too crowded for two spokes) get a solid zone connection and the zones are refilled; all other pads keep thermal relief.
 - **CI installs KiCad 10 from the official KiCad PPA.** Ubuntu 24.04's package is KiCad 7.0, whose `kicad-cli` has no `pcb drc` / `sch erc`; the KiCad jobs on `main` have failed since at least early September 2026, and the benchmark baseline is recorded with KiCad 10.
 
+### Claims match the evidence; footprint holes fit the fab
+
+- **Capability matrix and README rewritten against the benchmark**, in both directions: part-level placement, declared outlines, `place_at`, constraint re-measurement, sourcing, plane fanout, pour connections and result states are now listed; SPICE (deck solves, `incomplete` when parts are unmodelled), JLC assembly (files always, ordering needs LCSC codes), creepage tables (approximate, not yet rebuilt from the standards) and autorouting (complete up to ~25 parts, partial at 30–50) are qualified.
+- **High-voltage boards carry a warning** (L4-STD-002) in the log and design report: the creepage / clearance tables are approximations not yet rebuilt from IEC 60664-1 / IPC-2221B.
+- **Footprint holes below the fab's drill floor are fitted** (`openhac/compiler/fab_holes.py`). KiCad's ESP32-C3-WROOM-02 carries 0.2 mm thermal vias in its exposed pad, below every bundled fab profile, so `esp32c3_usb_node` and `sensor_hub` failed all fab checks while routing cleanly. A plated hole below the floor now gets the fab's drill and ring when the copper stays inside its own exposed pad or clear of other pads; otherwise it is reported. Both boards now pass all three fab profiles (6 of 8 benchmark boards).
+
 ### SPICE and catalog data
 
 - **Fixed: SPICE generation crashed on any board with rail names starting with a digit and a letter** (`3V3` and `VBUS_5V`): the natural sort key compared `int` with `str`. Every complex example was affected.

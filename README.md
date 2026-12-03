@@ -1,6 +1,6 @@
 # OpenHaC v2 — Open Hardware-as-Code
 
-OpenHaC is a strongly-typed **Hardware Description Language (HDL)** and **compiler pipeline** in Python that turns declarative hardware code into **Circuit Intermediate Representation (CIR)**, physical **KiCad PCB layouts**, verified **schematics**, **BOMs**, **KiCad 8/9 custom DRC rules**, **SPICE decks**, and **FPGA/SoC physical constraints**. Netlist, BOM, catalog resolution, rule checks and the KiCad project are automated; PCB placement is a module-level floorplan and routing uses FreeRouting when installed, so expect to finish and review layout in KiCad.
+OpenHaC is a strongly-typed **Hardware Description Language (HDL)** and **compiler pipeline** in Python that turns declarative hardware code into **Circuit Intermediate Representation (CIR)**, physical **KiCad PCB layouts**, verified **schematics**, **BOMs**, **KiCad 8/9 custom DRC rules**, **SPICE decks**, and **FPGA/SoC physical constraints**. Netlist, BOM, catalog resolution, rule checks and the KiCad project are automated. PCB placement is part-level and routing uses FreeRouting when installed: on the hands-off benchmark, boards up to about 25 parts on 2 layers route completely with 0 DRC errors, while 30–50 part boards still leave connections (and diff-pair length matching) to finish in KiCad. Review every layout before ordering.
 
 ## Outputs & Capabilities
 
@@ -10,7 +10,7 @@ OpenHaC is a strongly-typed **Hardware Description Language (HDL)** and **compil
 - **First-Class Physical Constraints** — `@constraint` engine with first-class `DifferentialPairConstraint`, `ClearanceConstraint`, `TraceWidthConstraint`, and `KeepoutConstraint` compiled directly into KiCad 8/9/10 custom DRC text rules (`.kicad_dru`) and FreeRouting DSN rules.
 - **FPGA & Digital HDL Co-Design** — Verilog / SystemVerilog RTL port parsing and automated physical constraint synthesis for AMD/Xilinx Vivado (`.xdc`), Gowin EDA (`.cst`), Lattice Radiant (`.pdc`), and Intel Quartus Prime (`.qsf`).
 - **`.net` / `.csv`** — Netlist and BOM (LCSC-oriented fields when available).
-- **`.kicad_pcb`** — Module-level placement (floorplan), pad nets, and FreeRouting autoroute when installed (otherwise the board is left unrouted, never filled with placeholder tracks). The compile fails if any netlist part is missing from the board (`--allow-incomplete-pcb` to accept a partial board).
+- **`.kicad_pcb`** — Part-level placement (inside a declared outline, mounting holes and `place_at` parts respected), pad nets, and FreeRouting autoroute when installed (otherwise the board is left unrouted, never filled with placeholder tracks). The compile fails if any netlist part is missing from the board (`--allow-incomplete-pcb` to accept a partial board).
 - **`.kicad_sch` / `.kicad_pro`** — Schematic + project (off by default under `--production`; required under `--schematic-signoff`). Symbols are placed from their real library geometry (ICs with their passives attached, signal-flow columns, smallest landscape sheet) and the result is scored for readability; fanout follows **SSO-022** (labels vs short wires); nearby passives / decoupling get local wires (**SSO-023**). See [SCHEMATIC_SIGN_OFF_SPEC.md](docs/internal/SCHEMATIC_SIGN_OFF_SPEC.md).
 - **`.cir`** — SPICE decks from `Board.simulate()` or `openhac compile --run-ngspice` / `--spice-signoff`. With `--spice-signoff`, fail-closed Kirchhoff + vendor/physics models + ngspice OP windows ([SPICE_SIGN_OFF_SPEC.md](docs/internal/SPICE_SIGN_OFF_SPEC.md)).
 - **Fab bundle** — Gerbers / drill / position via `openhac export fab` (after a successful PCB); `openhac export check` says whether each fab and assembler profile can take it.
@@ -28,18 +28,21 @@ Generated from [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) by `python scri
 | Part selection (parametric search) | modelled | numeric value equality, package as a whole token, voltage/power/current ratings never relaxed; unverifiable constraints reported. No vendor-specific fallback parts |
 | Pin wiring in stdlib modules | modelled | by pin role from the selected part's pinout (`openhac.core.pin_roles`); missing names raise unless `pin_map=` is given |
 | Footprint / pinout guessing | absent (by design) | no footprint from pin count, no pin functions from package, no 8-pin default; implicit pins opt-in (`OPENHAC_ALLOW_IMPLICIT_PINS=1`) |
-| Assembler output | modelled | profiles as data: `jlc`, `generic` (MPN), or your own JSON (`--assembler path.json`) |
-| Fab rules | modelled | bundled or user fab profile JSON; unknown profile is an error |
+| Assembler output | modelled | profiles as data: `jlc`, `generic` (MPN), or your own JSON (`--assembler path.json`). Files are always written; a JLC order also needs an LCSC code on every fitted part (see Part sourcing): 1 of 8 benchmark boards is fully sourced |
+| Part sourcing (LCSC codes) | modelled | evidence only (`openhac.compiler.sourcing`): code on the part, catalog MPN, catalog value + package + voltage rating for generic chip passives, exact-MPN JLC search when network is allowed; MPN / footprint package mismatches refused; decisions in `<project>.openhac-sourcing.json`. Never invents a code |
+| Fab rules | modelled | bundled or user fab profile JSON; unknown profile is an error. Footprint holes below the fab's drill floor are enlarged where the copper stays inside its own exposed pad or clear of other pads (`fab_holes`), otherwise reported. Benchmark: 6 of 8 boards pass all three bundled fab profiles; the other 2 have unrouted connections |
 | Duplicate refdes / same-name nets | checked | elaboration fails (`NetlistIntegrityError`) instead of dropping one |
-| Autorouting | modelled | FreeRouting when installed; otherwise the board is left **unrouted** (no fake tracks) |
-| Component placement | modelled | module-level floorplan (affinity pack / Z3); not component-level optimisation |
+| Autorouting | modelled | FreeRouting when installed (several jars alternate, best attempt kept); otherwise the board is left **unrouted** (no fake tracks). Inner planes and locked plane-fanout vias are placed first; keepouts protect fixed copper. Benchmark: class A/B boards (≤ 23 parts) route completely; 30–50 part boards leave 3–17 connections |
+| Placement constraints | checked | `edge`, `distance_min`, `distance_max`, `exact_center` re-measured from the delivered `.kicad_pcb` (`constraint_verify`); fabrication fails on any miss; an unknown constraint kind is a compile error |
+| Component placement | modelled | part-level: connectivity-driven positions and rotations, connectors on the board edge (mouth outward), decoupling caps and crystals moved onto their pins. A declared `Board(size_mm=...)` is a hard outline with mounting holes as obstacles; `Board.place_at` pins a footprint. Not congestion-aware; `distance_max` is re-measured but not yet enforced |
 | IPC-356 / ODB++ | modelled | best-effort via kicad-cli when present |
 | JLC CPL rotation offsets | modelled | footprint table + YAML override |
 | Fiducials / panel | declared-only | `Board.add_fiducials` intent |
 | IPC-2221 external/internal width | modelled | `ipc2221_width_mm` |
 | Via ampacity | modelled | `vias_required` |
 | Power-net current required (fab) | checked | PWR-022 |
-| Routed geometry ampacity DRC | checked | best-effort when pcbnew present |
+| Routed geometry ampacity DRC | checked | best-effort when pcbnew present; the IPC-2221 width and via rules are carried into the delivered `.kicad_dru` and project |
+| Copper pour connections | modelled | thermal-relief spokes sized to survive the zone fill; pads KiCad reports as `starved_thermal` get a solid connection |
 | High-current pours | modelled | from ElectricalContext currents |
 | Regulator dissipation | modelled | `ldo_dissipation_w` / buck helpers |
 | Junction temperature (θJA) | checked | THM-001/002 |
@@ -50,14 +53,16 @@ Generated from [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) by `python scri
 | EM field solve (S-params) | absent | no OpenEMS/FDTD integration |
 | Decoupling distance | checked | SIG-012 when positions present |
 | Decoupling / crystal load caps present | checked | from IR pin types and symbols (blocking in fabrication) |
-| Creepage / clearance tables | modelled | HV-001/002 DRU emission |
+| Creepage / clearance tables | modelled | HV-001/002 DRU emission from approximate tables **not yet rebuilt from IEC 60664-1 / IPC-2221B** (L4-STD-002); every board above 60 Vdc / 30 Vrms carries a warning in the log and design report |
 | Connectivity ERC (ERC-001/003) | checked | on the frozen CircuitIR; ERC-003 compares net voltage to pin domains and catalog voltage ratings |
-| SPICE netlist + ngspice OP | modelled | sign-off gates |
+| SPICE netlist + ngspice OP | modelled | sign-off gates. The deck builds and solves for passives, rails and modelled parts; MCUs and digital parts are omitted. The benchmark reports `incomplete` when nodes float or parts lack models (6 of 8 boards) |
 | SPICE AC/tran validation | checked | parsers present; probe kinds optional |
 | Monte Carlo / corners | modelled | temp sweep + MC scales (SPS-056) |
 | Auto per-pin decoupling instantiate | declared-only | intents via CTX-002 |
 | I2C pull-up solver | modelled | CTX-003 |
 | Design report | modelled | DOC-001 markdown |
+| Schematic readability | checked | `openhac.schematic.quality` scorer (overlaps, crossings, labels on symbols) plus KiCad ERC; 0 defects and 0 ERC errors on the benchmark boards |
+| Benchmark result states | checked | `pass` / `fail` / `incomplete` / `not_run` per area; a phase that did not finish is never reported as 0 errors; regressions block CI |
 <!-- capability-matrix:end -->
 
 **Docs:** [USER_GUIDE.md](docs/USER_GUIDE.md), [WORKFLOW_SKIDL_ERA.md](docs/WORKFLOW_SKIDL_ERA.md) (place → lock critical → FR leftovers), [API_REFERENCE.md](docs/API_REFERENCE.md), [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) (modelled / checked / declared-only), [3D_MODELS_AND_FOOTPRINTS.md](docs/3D_MODELS_AND_FOOTPRINTS.md).

@@ -130,3 +130,16 @@ def test_fab068_fiducials():
     b = Board((100, 80))
     intents = b.add_fiducials(count=3)
     assert len([i for i in intents if i.get("kind") == "global"]) == 3
+
+
+def test_hv_board_always_carries_the_table_warning():
+    """L4-STD-002: until the tables are rebuilt from the standards, HV output says so."""
+    from openhac.compiler.hv_checks import HV_TABLE_WARNING, check_hv_declarations
+    from openhac.core.board import Board
+
+    b = Board(size_mm=(50, 50), strict=False, declared_supply_voltages_v={"HV": 230.0, "3V3": 3.3})
+    check_hv_declarations(b)
+    assert getattr(b, "_hv_table_warning", "") == HV_TABLE_WARNING
+    low = Board(size_mm=(50, 50), strict=False, declared_supply_voltages_v={"5V": 5.0, "3V3": 3.3})
+    check_hv_declarations(low)
+    assert not getattr(low, "_hv_table_warning", "")
