@@ -14,7 +14,7 @@ Status values:
 | Part selection (parametric search) | modelled | numeric value equality, package as a whole token, voltage/power/current ratings never relaxed; unverifiable constraints reported. No vendor-specific fallback parts |
 | Pin wiring in stdlib modules | modelled | by pin role from the selected part's pinout (`openhac.core.pin_roles`); missing names raise unless `pin_map=` is given |
 | Footprint / pinout guessing | absent (by design) | no footprint from pin count, no pin functions from package, no 8-pin default; implicit pins opt-in (`OPENHAC_ALLOW_IMPLICIT_PINS=1`) |
-| Assembler output | modelled | profiles as data: `jlc`, `generic` (MPN), or your own JSON (`--assembler path.json`). Files are always written; a JLC order also needs an LCSC code on every fitted part (see Part sourcing): 1 of 8 benchmark boards is fully sourced |
+| Assembler output | modelled | profiles as data: `jlc`, `generic` (MPN), or your own JSON (`--assembler path.json`). Files are always written; a JLC order also needs an LCSC code on every fitted part (see Part sourcing): 5 of 8 benchmark boards pass the JLC assembly check; the other 3 use parts JLC does not stock |
 | Part sourcing (LCSC codes) | modelled | evidence only (`openhac.compiler.sourcing`): code on the part, catalog MPN, a versioned supplier snapshot for offline builds (`openhac/database/supplier_snapshot.json`, refreshed online by `scripts/refresh_supplier_snapshot.py`), exact-MPN JLC search when network is allowed; generic chip passives chosen by value, package, voltage rating and a stable dielectric. Ordering variants are listed, never picked; MPN / footprint package mismatches refused; catalog codes JLC contradicts are quarantined (`scripts/audit_catalog_codes.py`). Never invents a code. Offline benchmark: every part on 6 of 8 boards; the rest are parts JLC does not stock |
 | Fab rules | modelled | bundled or user fab profile JSON; unknown profile is an error. Footprint holes below the fab's drill floor are enlarged where the copper stays inside its own exposed pad or clear of other pads (`fab_holes`), otherwise reported. Benchmark: 6 of 8 boards pass all three bundled fab profiles; the other 2 have unrouted connections |
 | Duplicate refdes / same-name nets | checked | elaboration fails (`NetlistIntegrityError`) instead of dropping one |
@@ -35,7 +35,7 @@ Status values:
 | Thermal vias | declared-only | intent list |
 | Controlled impedance | modelled | closed-form, quasi-static: microstrip (Hammerstad–Jensen), stripline (Wheeler), CPW/GCPW (exact elliptic); unreachable targets raise. Not EM-verified |
 | Diff-pair geometry | modelled | IPC-2141A edge-coupled microstrip approximation (±10%); confirm with fab stackup tool |
-| Diff-pair routing | declared-only | width/gap/skew recorded; router honour not guaranteed |
+| Diff-pair routing | modelled | width/gap recorded (FreeRouting routes the two nets separately); **length matching after routing**: the shorter net of each matched group gets a clearance-checked meander, and diff pairs with `length_match_mm` now get a KiCad skew rule so DRC checks the result. Matching waits for a net to be completely routed |
 | EM field solve (S-params) | absent | no OpenEMS/FDTD integration |
 | Decoupling distance | checked | SIG-012 when positions present |
 | Decoupling / crystal load caps present | checked | from IR pin types and symbols (blocking in fabrication) |

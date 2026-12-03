@@ -425,6 +425,22 @@ def write_kicad_custom_rules(
         rules.append(")")
         rules.append("")
 
+    # Diff pairs declared with length_match_mm get the same skew rule, so KiCad DRC checks them
+    # (only declare_length_match_intent did before: the UNO USB pair had no rule at all).
+    seen = {frozenset(str(n) for n in (r.get("nets") or [])) for r in (getattr(board, "_length_match_intents", None) or [])
+            if isinstance(r, dict)}
+    for dp in getattr(board, "_diff_pairs", None) or []:
+        if not isinstance(dp, dict) or not dp.get("length_match_mm"):
+            continue
+        p_net, n_net = str(dp.get("pos") or dp.get("a") or ""), str(dp.get("neg") or dp.get("b") or "")
+        if not p_net or not n_net or frozenset((p_net, n_net)) in seen:
+            continue
+        rules.append(f'(rule "{_dru_ident("OpenHaC_skew", str(dp.get("name") or p_net + "_" + n_net))}"')
+        rules.append(f"\t(constraint skew (max {float(dp['length_match_mm'])}mm) )")
+        rules.append(f'\t(condition "A.NetName == \'{p_net}\' || A.NetName == \'{n_net}\'" )')
+        rules.append(")")
+        rules.append("")
+
     body = "\n".join(rules).rstrip() + "\n"
     if "(rule " not in body:
         return None

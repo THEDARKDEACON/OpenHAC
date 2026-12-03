@@ -112,6 +112,12 @@ Notable changes to OpenHaC. The package version in `pyproject.toml` is canonical
 - **Starved thermal reliefs fixed per pad.** After routing, the pads KiCad's DRC reports as `starved_thermal` (too crowded for two spokes) get a solid zone connection and the zones are refilled; all other pads keep thermal relief.
 - **CI installs KiCad 10 from the official KiCad PPA.** Ubuntu 24.04's package is KiCad 7.0, whose `kicad-cli` has no `pcb drc` / `sch erc`; the KiCad jobs on `main` have failed since at least early September 2026, and the benchmark baseline is recorded with KiCad 10.
 
+### Length matching
+
+- **Matched groups are length-tuned after routing** (`openhac/compiler/length_tune.py`). FreeRouting does not length-match; the shorter net of each declared group (`declare_length_match_intent`, or `declare_diff_pair(..., length_match_mm=...)`) now gets a meander of square bumps on its longest straight segment with room, every new segment clearance-checked against other nets' tracks, pads and vias and kept inside the board. Nets that are not completely routed are skipped and reported (their length means nothing yet). On the UNO, USB_DP was lengthened by 10.21 mm and the pair now measures 84.19 / 84.19 mm.
+- **Diff pairs with `length_match_mm` get a KiCad skew rule.** Only `declare_length_match_intent` produced one, so DRC could not check a pair declared through `declare_diff_pair`.
+- JLC assembly now passes on 5 of 8 benchmark boards (was 1); the rest use parts JLC does not stock.
+
 ### Sourcing works offline and picks real passives
 
 - **Supplier snapshot** (L4-PRT-007): `openhac/database/supplier_snapshot.json` records the JLC rows for every MPN and generic-passive search, refreshed online by `scripts/refresh_supplier_snapshot.py` from any compile's sourcing reports; offline builds (benchmark, CI, `--production`) use it between the catalog and a live search. An MPN JLC does not carry is recorded as such, so offline builds report it instead of guessing.

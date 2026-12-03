@@ -1223,6 +1223,13 @@ def phase_autoroute(state: CompileState) -> None:
                 relieve_starved_thermals(pcb)
             except Exception as e:  # noqa: BLE001 - leaves the DRC error visible, never hides it
                 logger.warning("Starved thermal relief fix skipped: %s", e)
+            if state.auto_route:
+                try:
+                    from openhac.compiler.length_tune import tune_lengths
+
+                    tune_lengths(str(pcb), state.board)
+                except Exception as e:  # noqa: BLE001 - the skew rule still reports the mismatch
+                    logger.warning("Length tuning skipped: %s", e)
     finally:
         if rules and pcb.is_file():
             _restore_project_rules(pcb, rules)

@@ -38,7 +38,10 @@
         "jlc",
         "oshpark_2layer"
       ],
-      "asm_ok": [],
+      "asm_ok": [
+        "generic",
+        "jlc"
+      ],
       "routing_state": "pass",
       "erc_state": "pass",
       "schematic_state": "pass",
@@ -73,7 +76,8 @@
         "oshpark_2layer"
       ],
       "asm_ok": [
-        "generic"
+        "generic",
+        "jlc"
       ],
       "routing_state": "pass",
       "erc_state": "pass",
@@ -98,7 +102,8 @@
         "oshpark_2layer"
       ],
       "asm_ok": [
-        "generic"
+        "generic",
+        "jlc"
       ],
       "routing_state": "pass",
       "erc_state": "pass",
@@ -123,7 +128,8 @@
         "oshpark_2layer"
       ],
       "asm_ok": [
-        "generic"
+        "generic",
+        "jlc"
       ],
       "routing_state": "pass",
       "erc_state": "pass",
@@ -175,11 +181,11 @@
       "erc_state": "pass",
       "schematic_state": "pass",
       "spice_state": "incomplete",
-      "constraints_state": "fail",
+      "constraints_state": "pass",
       "drc_errors": 1,
       "erc_errors": 0,
       "sch_defects": 0,
-      "note": "Recorded 3 Dec 2026 with KiCad 10.0.6 and FreeRouting 2.2.4 + 2.1.0 (best of alternating attempts). Routes partially: 17 unconnected in the recording run (2.1.0 alone: 21-40). drc_errors=1 is the USB_DP/USB_DM skew (4+ mm vs the declared 0.5 mm): nothing length-matches yet. constraints_state=fail: QspiFlash is 15.7 mm from the RP2040 against distance_max 15 mm, which the part-level placer does not enforce. unconnected is not gated until the board routes fully."
+      "note": "Recorded 3 Dec 2026 (KiCad 10.0.6, FreeRouting 2.2.4 + 2.1.0). Routes partially: 17-19 unconnected across recent runs, 16 of 17 at the 0.4 mm QFN (signal escape is the next lever). drc_errors=1 is the USB pair skew while USB_DP is not completely routed (length tuning waits for complete routing). unconnected is not gated until the board routes fully."
     },
     {
       "name": "uno_r3",
@@ -200,7 +206,7 @@
       "drc_errors": 0,
       "erc_errors": 0,
       "sch_defects": 0,
-      "note": "Recorded 3 Dec 2026 with KiCad 10.0.6 and FreeRouting 2.2.4 + 2.1.0. Places all 48 parts inside the declared 68.58 x 53.34 mm outline; 3 connections unrouted in the recording run (5-17 across earlier runs). unconnected is not gated until the board routes fully."
+      "note": "Recorded 3 Dec 2026 (KiCad 10.0.6, FreeRouting 2.2.4 + 2.1.0). All 48 parts inside the declared 68.58 x 53.34 mm outline; 1 connection unrouted in the recording run (1-17 across runs); USB pair length-matched by a meander. unconnected is not gated until the board routes fully."
     }
   ]
 }
