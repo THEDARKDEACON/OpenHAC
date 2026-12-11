@@ -359,6 +359,8 @@ Auto board sizing (when `Board(size_mm=None)`):
   - `Board.place_at(part, x_mm, y_mm, rotation_deg)`: pin a footprint to board coordinates on a declared outline (shield headers, enclosure connectors); it is locked and placement works around it
   - `OPENHAC_PCB_FIXED_OUTLINE`: treat a declared `Board(size_mm=...)` as the real outline: every part stays inside it with a 0.5 mm edge margin, connectors with `constrain_edge` sit on the board's own edges, declared mounting holes stay at their coordinates and block placement, and the board grows (with a warning naming the parts) only when they cannot fit (default `1`; `0` shrink-wraps the outline to the parts as before)
   - `OPENHAC_PCB_PIN_AFFINITY`: after packing, move decoupling caps beside the supply pins they serve, crystals to XIN/XOUT and small passives beside the pad they connect to (default `1`; `0` disables)
+  - `OPENHAC_PAIR_PLACEMENT`: keep a declared differential pair's series parts side by side in pin order, and the space straight out from its IC pins free of other parts (default `1`; `0` disables)
+  - `OPENHAC_PAIR_PREROUTE`: route electrically long declared pairs coupled and locked before FreeRouting; short pairs and any pair it cannot route cleanly are left to FreeRouting, with the reason in `<board>.openhac-pair-routes.json` (default `1`; `0` disables)
 
 ### Examples
 

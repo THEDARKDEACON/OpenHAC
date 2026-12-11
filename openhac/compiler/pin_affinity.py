@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -52,6 +53,11 @@ class Plan:
     movable: set[str] = field(default_factory=set)  # two-pad parts allowed to move (by family)
     power_nets: set[str] = field(default_factory=set)
     frozen: set[str] = field(default_factory=set)
+    pairs: list[tuple[str, str]] = field(default_factory=list)  # declared differential pairs (P net, N net)
+    pair_halfwidth: float = 0.3  # centre line to a leg's outer edge: gap / 2 + width (0.2 / 0.2 mm)
+
+
+PAIR_CORRIDOR_MM = 3.0  # how far out from a pair's IC pins other parts are kept away
 
 
 def _natural(ref: str) -> tuple:
@@ -88,6 +94,7 @@ class _Placer:
         self.npads = {r: len({p[0] for p in self.pads[r] if p[0]}) for r in self.refs}
         self.occupied = {r: board.rect(r) for r in self.refs}
         self.moved: dict[str, tuple[float, float, float]] = {}
+        self.reserved: dict[str, set[str]] = {}  # occupied key -> parts that may use that space
         # Moves stay inside the area the parts already cover: refinement must not grow the board.
         rects = list(self.occupied.values())
         self.extent: Rect | None = (
@@ -114,7 +121,8 @@ class _Placer:
         e = self.extent
         if e is not None and (rect[0] < e[0] - 1e-6 or rect[1] < e[1] - 1e-6 or rect[2] > e[2] + 1e-6 or rect[3] > e[3] + 1e-6):
             return False
-        return not any(_overlap(rect, o, self.gap) for r, o in self.occupied.items() if r != ref)
+        return not any(_overlap(rect, o, self.gap) for r, o in self.occupied.items()
+                       if r != ref and ref not in self.reserved.get(r, ()))
 
     def place_beside(self, ref: str, anchor: str, pad_xy: tuple[float, float], connect_net: str | None,
                      *, rotate: bool = True) -> bool:
@@ -177,8 +185,11 @@ class _Placer:
         for ic in sorted(by_ic, key=_natural):
             irect = self.occupied[ic]
             for rail in sorted({c[1] for c in by_ic[ic]}):
+                # Full key: two pads can share a number (a regulator's pin and its tab); ordering
+                # them by number alone left the tie to set order, i.e. to the hash seed, and the
+                # capacitor went to either pad on different compiles.
                 pads = sorted({(p[0], p[2], p[3]) for p in self.pads[ic] if p[1] == rail and not _is_center_pad(irect, p[2], p[3])},
-                              key=lambda t: _natural(t[0]))
+                              key=lambda t: (_natural(t[0]), t[1], t[2]))
                 caps = sorted((c for c in by_ic[ic] if c[1] == rail), key=lambda c: (c[2], _natural(c[0])))
                 if not pads:
                     continue
@@ -246,6 +257,145 @@ class _Placer:
         return n
 
 
+    # -- differential pairs ------------------------------------------------------------
+
+    def _centre(self, ref: str) -> tuple[float, float]:
+        r = self.occupied[ref]
+        return ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+
+    def _pad_on(self, ref: str, net: str) -> tuple[float, float] | None:
+        return next(((x, y) for _n, pn, x, y in self.pads[ref] if pn == net), None)
+
+    @staticmethod
+    def _hand(p: tuple[float, float], n: tuple[float, float], body: tuple[float, float], inward: bool) -> float:
+        """Which side P is on, looking along the pair's direction of travel at an end: the
+        travel direction leaves the body (or, *inward*, arrives at it) across the P-N line."""
+        vx, vy = n[0] - p[0], n[1] - p[1]
+        m = ((p[0] + n[0]) / 2, (p[1] + n[1]) / 2)
+        nx, ny = -vy, vx
+        if nx * (m[0] - body[0]) + ny * (m[1] - body[1]) < 0:
+            nx, ny = -nx, -ny
+        if inward:
+            nx, ny = -nx, -ny
+        return nx * vy - ny * vx  # cross(travel, P->N)
+
+    def _beside_in_order(self, mover: str, anchor: str, sp: str, sn: str, pnet: str, nnet: str, want: float) -> bool:
+        """Put *mover* alongside *anchor* (same rotation, across its long axis), on a free spot
+        where the pair keeps the order *want*. Restores *mover* and returns False if none."""
+        ra = self.occupied[anchor]
+        xa, ya, rot = self.b.pose(anchor)
+        wide = (ra[2] - ra[0]) >= (ra[3] - ra[1])
+        step = (ra[3] - ra[1] if wide else ra[2] - ra[0]) + self.gap
+        old_pose, old_rect = self.b.pose(mover), self.occupied[mover]
+        for k in range(1, 9):
+            for sgn in (1, -1):
+                dx, dy = (0.0, sgn * step * k) if wide else (sgn * step * k, 0.0)
+                cand = (ra[0] + dx, ra[1] + dy, ra[2] + dx, ra[3] + dy)
+                if not self._free(mover, cand):
+                    continue
+                self.b.set_pose(mover, xa + dx, ya + dy, rot)
+                self.pads[mover] = self.b.pads(mover)
+                self.occupied[mover] = cand
+                pa, pb = self._pad_on(sp, pnet), self._pad_on(sn, nnet)
+                body = ((self._centre(sp)[0] + self._centre(sn)[0]) / 2, (self._centre(sp)[1] + self._centre(sn)[1]) / 2)
+                if pa and pb and want * self._hand(pa, pb, body, inward=True) > 0:
+                    self.moved[mover] = (xa + dx, ya + dy, rot)
+                    return True
+        self.b.set_pose(mover, *old_pose)
+        self.pads[mover] = self.b.pads(mover)
+        self.occupied[mover] = old_rect
+        return False
+
+    def reserve_pair_corridors(self, length: float = PAIR_CORRIDOR_MM) -> int:
+        """Keep the space straight out from a declared pair's IC pins free of other parts.
+
+        A pair has to leave its pins together, at its own spacing; a decoupling capacitor put in
+        front of the next pin closes that exit. Only parts on the pair's own nets (its series
+        resistors, ESD parts) may be placed there.
+        """
+        n = 0
+        for pnet, nnet in self.plan.pairs:
+            hubs = [r for r in self.refs if self.npads[r] >= 3 and r in self.occupied and self._pad_on(r, pnet)
+                    and self._pad_on(r, nnet)]
+            if not hubs:
+                continue
+            hub = max(hubs, key=lambda r: (self.npads[r], _natural(r)))
+            pp, pn = self._pad_on(hub, pnet), self._pad_on(hub, nnet)
+            arect = self.occupied[hub]
+            nrm = _side_normal(arect, *pp)  # type: ignore[misc]
+            if nrm != _side_normal(arect, *pn):  # type: ignore[misc]
+                continue  # pins on different edges: no single exit to keep
+            mx, my = (pp[0] + pn[0]) / 2, (pp[1] + pn[1]) / 2  # type: ignore[index]
+            half = max(abs(pp[0] - pn[0]), abs(pp[1] - pn[1])) / 2 + self.plan.pair_halfwidth  # type: ignore[index]
+            if nrm[0]:
+                x0 = arect[2] if nrm[0] > 0 else arect[0] - length
+                rect = (x0, my - half, x0 + length, my + half)
+            else:
+                y0 = arect[3] if nrm[1] > 0 else arect[1] - length
+                rect = (mx - half, y0, mx + half, y0 + length)
+            key = f"\x00pair:{pnet}/{nnet}"
+            self.occupied[key] = rect
+            self.reserved[key] = {r for r in self.refs if self._pad_on(r, pnet) or self._pad_on(r, nnet)}
+            n += 1
+        return n
+
+    def pairs(self) -> int:
+        """A pair whose legs each pass through one two-pad series part: keep the two parts side
+        by side, in the order the pair arrives in, so the legs can run together without crossing
+        (the pair pre-router refuses a pair whose ends are apart or swapped)."""
+        n = 0
+        for pnet, nnet in self.plan.pairs:
+            sp = [r for r in self.refs if self.npads.get(r) == 2 and r in self.plan.movable and r not in self.plan.frozen
+                  and r in self.occupied and self._pad_on(r, pnet)]
+            sn = [r for r in self.refs if self.npads.get(r) == 2 and r in self.plan.movable and r not in self.plan.frozen
+                  and r in self.occupied and self._pad_on(r, nnet)]
+            ic = [r for r in self.refs if self.npads[r] >= 3 and r in self.occupied and self._pad_on(r, pnet)
+                  and self._pad_on(r, nnet)]
+            if len(sp) != 1 or len(sn) != 1 or not ic or sp[0] == sn[0]:
+                logger.info("Pair %s/%s: series parts %s / %s, %d part(s) on both legs: not placed as a pair.",
+                            pnet, nnet, sp, sn, len(ic))
+                continue
+            a, b = sp[0], sn[0]
+            ra, rb = self.occupied[a], self.occupied[b]
+            if abs((ra[2] - ra[0]) - (rb[2] - rb[0])) > 0.05 or abs((ra[3] - ra[1]) - (rb[3] - rb[1])) > 0.05:
+                continue  # different footprints: cannot stand in for each other
+            hub = max(ic, key=lambda r: (self.npads[r], _natural(r)))
+            ip, in_ = self._pad_on(hub, pnet), self._pad_on(hub, nnet)
+            want = self._hand(ip, in_, self._centre(hub), inward=False)  # type: ignore[arg-type]
+            # 1. Side by side: B beside A, across A's long axis, on the side that keeps the order.
+            from openhac.compiler.pair_route import PAIR_END_MM
+
+            pa0, pb0 = self._pad_on(a, pnet), self._pad_on(b, nnet)
+            if pa0 and pb0 and math.dist(pa0, pb0) > PAIR_END_MM:  # too far apart to start as a pair
+                moved = None
+                for mover, anchor in ((b, a), (a, b)):  # whichever has room beside it
+                    if self._beside_in_order(mover, anchor, a, b, pnet, nnet, want):
+                        moved = (mover, anchor)
+                        break
+                if moved:
+                    n += 1
+                    logger.info("Pair %s/%s: %s placed beside %s.", pnet, nnet, *moved)
+                    continue
+                logger.info("Pair %s/%s: no free spot to put %s and %s side by side.", pnet, nnet, a, b)
+            # 2. Order: swap the two (same footprint) when the legs would have to cross.
+            pa, pb = self._pad_on(a, pnet), self._pad_on(b, nnet)
+            if not pa or not pb:
+                continue
+            body = ((self._centre(a)[0] + self._centre(b)[0]) / 2, (self._centre(a)[1] + self._centre(b)[1]) / 2)
+            if want * self._hand(pa, pb, body, inward=True) < 0:
+                # Whole poses: the footprints are the same, so each lands exactly in the other's
+                # place (same rectangle, pads facing the same way).
+                (xa, ya, rota), (xb, yb, rotb) = self.b.pose(a), self.b.pose(b)
+                self.b.set_pose(a, xb, yb, rotb)
+                self.b.set_pose(b, xa, ya, rota)
+                self.occupied[a], self.occupied[b] = self.b.rect(a), self.b.rect(b)
+                self.pads[a], self.pads[b] = self.b.pads(a), self.b.pads(b)
+                self.moved[a], self.moved[b] = (xb, yb, rotb), (xa, ya, rota)
+                n += 1
+                logger.info("Pair %s/%s: swapped %s and %s so the legs do not cross.", pnet, nnet, a, b)
+        return n
+
+
 def refine_pin_affinity(board: BoardAdapter, plan: Plan, *, gap: float = 0.5,
                         obstacles: list[Rect] | tuple[Rect, ...] = ()) -> dict[str, int]:
     p = _Placer(board, plan, gap)
@@ -255,10 +405,17 @@ def refine_pin_affinity(board: BoardAdapter, plan: Plan, *, gap: float = 0.5,
     # crowd the IC). Lift them; anything that finds no new spot gets its old one back.
     movers = (set(plan.decaps) | plan.crystals | plan.movable) - plan.frozen
     lifted = {r: p.occupied.pop(r) for r in sorted(movers, key=_natural) if r in p.occupied}
+    pair_placement = (os.environ.get("OPENHAC_PAIR_PLACEMENT") or "1").strip().lower() not in ("0", "false", "no", "off")
+    if pair_placement:
+        p.reserve_pair_corridors()
     stats = {"decaps": p.decaps(), "crystals": p.crystals(), "passives": p.passives()}
     for r, rect in lifted.items():
         if r not in p.occupied:
             p.occupied[r] = rect
+            if any(k.startswith("\x00pair:") and r not in p.reserved[k] and _overlap(rect, p.occupied[k], 0.0)
+                   for k in p.reserved):
+                logger.info("%s found no spot and stays in front of a differential pair's pins.", r)
+    stats["pairs"] = p.pairs() if pair_placement else 0  # after every part is back: nothing to land on
     logger.info("Pin-affinity placement: %s", stats)
     return stats
 
@@ -331,6 +488,17 @@ def plan_from_board(board: Any, frozen: set[str] | None = None) -> Plan:
                 plan.power_nets.add(net_name(net))
     for d in assign_decoupling(parts, board):
         plan.decaps[str(d.cap.ref)] = (str(d.ic.ref), d.rail, capacitance(d.cap) or math.inf)
+    for d in getattr(board, "_diff_pairs", None) or []:
+        if isinstance(d, dict) and (d.get("pos") or d.get("a")) and (d.get("neg") or d.get("b")):
+            plan.pairs.append((str(d.get("pos") or d.get("a")), str(d.get("neg") or d.get("b"))))
+    if plan.pairs:
+        try:
+            from openhac.compiler.impedance import diff_pair_rules
+
+            plan.pair_halfwidth = max([plan.pair_halfwidth] + [float(r["gap_mm"]) / 2 + float(r["width_mm"])
+                                                               for r in diff_pair_rules(board)])
+        except Exception:  # noqa: BLE001 - the default suits the default class
+            pass
     return plan
 
 

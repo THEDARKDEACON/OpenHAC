@@ -160,3 +160,139 @@ def test_ic_on_the_board_edge_gets_its_part_on_an_inner_side():
     plan = Plan(decaps={"C1": ("U1", "3V3", 1e-7)}, movable={"C1"}, power_nets={"3V3", "GND"})
     assert refine_pin_affinity(b, plan)["decaps"] == 1
     assert math.dist(b.pose("C1")[:2], (10.0, 10.0)) < 7.0  # beside the IC, not left where it was
+
+
+# --- differential pairs: series parts side by side, in the order the pair arrives in -------
+
+def _pair_layout(r_dp_x, r_dm_x, r_dp_y=20.0, r_dm_y=20.0):
+    """IC at the bottom with D+ left of D- on its top edge; two series resistors up the board,
+    vertical, their pair-side pad (pin 2) facing down toward the IC."""
+    b = FakeBoard()
+    b.add("U1", 30.0, 50.0, 3.5, 3.5, [("46", "DM", 0.2, -3.0), ("47", "DP", -0.2, -3.0), ("1", "X1", -3.0, 0.0),
+                                        ("2", "X2", 3.0, 0.0)])
+    for ref, x, y, net, other in (("R1", r_dp_x, r_dp_y, "DP", "CDP"), ("R2", r_dm_x, r_dm_y, "DM", "CDM")):
+        b.add(ref, x, y, 0.4, 0.9, [("1", other, 0.0, -0.9), ("2", net, 0.0, 0.9)])
+    return b
+
+
+def _order_ok(b):
+    """Looking up the board from the IC, D+ is left of D- at the IC; it must be at the resistors."""
+    return b.pose("R1")[0] < b.pose("R2")[0]
+
+
+def _pair_plan():
+    return Plan(movable={"R1", "R2"}, pairs=[("DP", "DM")])
+
+
+def test_series_parts_in_the_wrong_order_are_swapped():
+    from openhac.compiler.pin_affinity import _Placer
+
+    b = _pair_layout(r_dp_x=32.6, r_dm_x=30.0)  # D+ right of D-: the legs would cross
+    p = _Placer(b, _pair_plan(), 0.5)
+    assert p.pairs() == 1 and _order_ok(b)
+
+
+def test_series_parts_already_in_order_are_left_alone():
+    from openhac.compiler.pin_affinity import _Placer
+
+    b = _pair_layout(r_dp_x=27.4, r_dm_x=30.0)
+    before = (b.pose("R1"), b.pose("R2"))
+    p = _Placer(b, _pair_plan(), 0.5)
+    assert p.pairs() == 0 and (b.pose("R1"), b.pose("R2")) == before
+
+
+def test_series_parts_far_apart_are_brought_side_by_side_in_order():
+    from openhac.compiler.pin_affinity import _Placer
+
+    b = _pair_layout(r_dp_x=30.0, r_dm_x=30.0, r_dp_y=20.0, r_dm_y=10.0)  # stacked 10 mm apart
+    p = _Placer(b, _pair_plan(), 0.5)
+    assert p.pairs() == 1
+    assert abs(b.pose("R1")[1] - b.pose("R2")[1]) < 1e-6 and abs(b.pose("R1")[0] - b.pose("R2")[0]) < 2.0
+    assert _order_ok(b)
+
+
+def test_no_declared_pair_means_no_pair_moves():
+    from openhac.compiler.pin_affinity import _Placer
+
+    b = _pair_layout(r_dp_x=32.6, r_dm_x=30.0)
+    p = _Placer(b, Plan(movable={"R1", "R2"}), 0.5)
+    assert p.pairs() == 0
+
+
+def test_far_apart_is_judged_by_the_pads_not_the_footprint_size():
+    """A wide courtyard must not make two resistors 9 mm apart count as side by side."""
+    from openhac.compiler.pin_affinity import _Placer
+
+    b = _pair_layout(r_dp_x=27.5, r_dm_x=30.0, r_dp_y=23.3, r_dm_y=14.3)
+    for ref in ("R1", "R2"):
+        b.parts[ref]["hw"], b.parts[ref]["hh"] = 0.98, 1.7  # 0603 with silk: 3.4 mm long box
+    p = _Placer(b, _pair_plan(), 0.5)
+    assert p.pairs() == 1
+    pa = next(q for q in b.pads("R1") if q[1] == "DP")
+    pn = next(q for q in b.pads("R2") if q[1] == "DM")
+    assert math.dist(pa[2:], pn[2:]) <= 3.0 and _order_ok(b)
+
+
+def _pair_and_decap_layout():
+    b = _pair_layout(r_dp_x=27.4, r_dm_x=30.0)
+    b.parts["U1"]["pads"].append(("48", "3V3", -0.6, -3.0))  # supply pin next to D+
+    b.parts["U1"]["pads"].append(("57", "GND", 0.0, 0.0))
+    _cap(b, "C1", 10.0, 80.0, "3V3", "GND")
+    return b
+
+
+def _exit_rect(b):
+    """Copper the pair needs straight out of the IC's top edge (0.2 mm legs, 0.2 mm gap)."""
+    return (30.0 - 0.2 - 0.3, 46.5 - 3.0, 30.0 + 0.2 + 0.3, 46.5)
+
+
+def _hits(rect, other):
+    return rect[0] < other[2] and other[0] < rect[2] and rect[1] < other[3] and other[1] < rect[3]
+
+
+def test_a_decap_is_kept_out_of_a_pairs_exit():
+    b = _pair_and_decap_layout()
+    plan = Plan(decaps={"C1": ("U1", "3V3", 100e-9)}, movable={"R1", "R2"}, power_nets={"3V3", "GND"},
+                pairs=[("DP", "DM")])
+    refine_pin_affinity(b, plan)
+    assert _dist_to_pad(b, "C1", "3V3", "U1", "3V3") < 4.0  # still beside its pin
+    assert not _hits(b.rect("C1"), _exit_rect(b))
+
+
+def test_without_a_declared_pair_the_decap_sits_at_its_pin():
+    """Counter-case: no pair declared, nothing reserved; the decap takes the spot in front of its pin."""
+    b = _pair_and_decap_layout()
+    plan = Plan(decaps={"C1": ("U1", "3V3", 100e-9)}, movable={"R1", "R2"}, power_nets={"3V3", "GND"})
+    refine_pin_affinity(b, plan)
+    assert _hits(b.rect("C1"), _exit_rect(b))
+
+
+_SEED_SCRIPT = r'''
+import json, sys
+sys.path.insert(0, "tests")
+from test_pin_affinity import FakeBoard, _cap
+from openhac.compiler.pin_affinity import Plan, refine_pin_affinity
+b = FakeBoard()
+# Regulator: pin 2 and the tab are both "2" (5V), 6.3 mm apart.
+b.add("U4", 30.0, 30.0, 3.3, 3.6, [("1", "GND", -2.3, 3.0), ("2", "5V", 0.0, 3.0), ("3", "VIN", 2.3, 3.0),
+                                    ("2", "5V", 0.0, -3.15)])
+_cap(b, "C10", 5.0, 5.0, "5V", "GND")
+_cap(b, "C11", 8.0, 5.0, "5V", "GND")
+refine_pin_affinity(b, Plan(decaps={"C10": ("U4", "5V", 1e-7), "C11": ("U4", "5V", 1e-5)}, power_nets={"5V", "GND"}))
+print(json.dumps({r: b.pose(r) for r in ("C10", "C11")}))
+'''
+
+
+def test_decap_placement_does_not_depend_on_the_hash_seed():
+    """Two pads with one number (pin 2 and the tab): the tie was left to set order, so the
+    capacitor went to either pad from one compile to the next."""
+    import os
+    import subprocess
+    import sys
+
+    outs = set()
+    for seed in ("0", "1", "4", "7", "8", "11"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        r = subprocess.run([sys.executable, "-c", _SEED_SCRIPT], capture_output=True, text=True, env=env, check=True)
+        outs.add(r.stdout.strip().splitlines()[-1])
+    assert len(outs) == 1, outs

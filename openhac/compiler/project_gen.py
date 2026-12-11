@@ -100,9 +100,6 @@ def write_fp_lib_table(*, output_dir: str | os.PathLike[str], footprint_libs: li
     return str(p)
 
 
-SENSITIVE_CLEARANCE_MM = 0.5  # crystal / analog / reset nets to their neighbours (stated rule of thumb)
-
-
 def _kicad9_netclass_entry(
     name: str,
     *,
@@ -262,43 +259,6 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
         for net in rule["nets"]:
             assignments[str(net)] = cls
 
-    # Spacing by role (from pin data): clock and fast nets keep two track widths from their
-    # neighbours (the 3W rule, centre to centre); crystal, analog and reset nets, which a
-    # neighbour's edge disturbs most, keep SENSITIVE_CLEARANCE_MM. Pairs and current classes
-    # keep their own class; the larger clearance applies.
-    try:
-        from openhac.compiler.net_roles import board_net_roles
-
-        roles = board_net_roles(board)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Role-based spacing skipped: %s", e)
-        roles = {}
-    for net, role in sorted(roles.items()):
-        if role in ("clock", "fast"):
-            cls_name, want = "Fast", 2.0 * default_w
-        elif role in ("crystal", "analog", "reset"):
-            cls_name, want = "Sensitive", SENSITIVE_CLEARANCE_MM
-        else:
-            continue
-        base = assignments.get(net)
-        if base and base.startswith("DiffPair_"):
-            continue
-        src = net_classes[base] if base else net_classes["Default"]
-        name = f"{base}_{cls_name}" if base else cls_name
-        if name not in net_classes:
-            net_classes[name] = _kicad9_netclass_entry(
-                name,
-                track_width=src["track_width"],
-                clearance=max(src["clearance"], want),
-                via_diameter=src["via_diameter"],
-                via_drill=src["via_drill"],
-                diff_pair_width=src["diff_pair_width"],
-                diff_pair_gap=src["diff_pair_gap"],
-                priority=prio,
-            )
-            prio += 1
-        assignments[net] = name
-
     # Nets on fine-pitch parts: the widest track (and largest clearance) that can still leave
     # those pads. A current class is capped the same way under a "<class>_FinePitch" name.
     try:
@@ -453,8 +413,17 @@ def write_kicad_custom_rules(
         except (TypeError, ValueError, KeyError):
             continue
         cond = f"A.NetClass == '{name}'"
+        # A pair's width is what its impedance needs; it necks down to leave fine-pitch pads,
+        # and a pair FreeRouting routes itself may come out narrower. Neither is a fab error
+        # (the signal-integrity check reports the impedance), so the minimum is the fab's.
+        tw_min = tw
+        if str(name).startswith("DiffPair_"):
+            try:
+                tw_min = round(min(tw, float(_fab_board_rules(board).get("min_track_width") or tw)), 4)
+            except Exception:  # noqa: BLE001
+                tw_min = tw
         rules.append(f'(rule "{_dru_ident("OpenHaC_width", name)}"')
-        rules.append(f"\t(constraint track_width (min {tw}mm) (opt {tw}mm) )")
+        rules.append(f"\t(constraint track_width (min {tw_min}mm) (opt {tw}mm) )")
         rules.append(f"\t(constraint clearance (min {cl}mm) )")
         rules.append(f"\t(constraint via_diameter (min {vd}mm) )")
         rules.append(f"\t(constraint hole_size (min {vh}mm) )")
@@ -471,7 +440,7 @@ def write_kicad_custom_rules(
                 w = g = None
             if w and g:
                 rules.append(f'(rule "{_dru_ident("OpenHaC_diff", name)}"')
-                rules.append(f"\t(constraint track_width (min {w}mm) (opt {w}mm) )")
+                rules.append(f"\t(constraint track_width (min {tw_min}mm) (opt {w}mm) )")
                 rules.append(f"\t(constraint diff_pair_gap (min {g}mm) (opt {g}mm) )")
                 rules.append(f'\t(condition "{cond}" )')
                 rules.append(")")

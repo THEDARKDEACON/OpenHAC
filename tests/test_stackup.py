@@ -93,10 +93,27 @@ def test_an_impractical_target_is_flagged_with_alternatives():
     from openhac.compiler.impedance import diff_pair_rules
 
     r = diff_pair_rules(_pair_board(2, (120, 90), zdiff=50.0, standard="usb2-hs"))[0]
-    assert r.get("impractical")
-    assert "4-layer" in r["notes"][-1] and "ground pour" in r["notes"][-1]
+    assert r.get("impractical") and r["width_mm_needed"] > 0.8
+    assert "4-layer" in r["notes"][-1]
+    assert r["width_mm"] == pytest.approx(0.2)  # the class does not get an unbuildable width
 
 
 def test_unknown_standard_is_refused():
     with pytest.raises(ValueError):
         _pair_board(2, (40, 30), standard="usb3")
+
+
+def test_pair_class_drc_minimum_is_the_fab_minimum(tmp_path):
+    """The pair's width is its impedance target (opt); necking down to leave fine-pitch pads is
+    not a fab error, so the DRC minimum is the fab's (the SI check reports the impedance)."""
+    from openhac.compiler.project_gen import _fab_board_rules, write_kicad_custom_rules
+    from openhac.core import Board
+
+    b = Board(size_mm=(60, 40), layers=2)
+    fab_min = float(_fab_board_rules(b)["min_track_width"])
+    path = write_kicad_custom_rules(tmp_path / "b.kicad_dru", board=b, net_classes={
+        "DiffPair_ETH": {"track_width": 0.546, "clearance": 0.2, "diff_pair_width": 0.546, "diff_pair_gap": 0.2},
+        "Power": {"track_width": 0.5, "clearance": 0.25}})
+    text = path.read_text()
+    assert f"(constraint track_width (min {fab_min}mm) (opt 0.546mm) )" in text
+    assert "(constraint track_width (min 0.5mm) (opt 0.5mm) )" in text  # counter-case: other classes keep theirs

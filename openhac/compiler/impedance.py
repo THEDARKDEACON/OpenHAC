@@ -338,6 +338,7 @@ def emit_impedance_netclasses(board) -> list[dict[str, Any]]:
 
 
 # --- Pair sizing on the board's own stackup (2D field solve) -------------------------------
+PAIR_MIN_GAP_MM = 0.2  # the default net-class clearance (project_gen)
 PRACTICAL_PAIR_WIDTH_MM = 0.8  # wider than this does not leave connector / IC pads cleanly (stated)
 _PAIR_CACHE: dict[tuple, dict[str, Any]] = {}
 
@@ -424,6 +425,9 @@ def diff_pair_rules(board) -> list[dict[str, Any]]:
         min_gap = float(fab.get("min_trace_clearance_mm") or 0.15)
     except Exception:
         min_w, min_gap = 0.15, 0.15
+    # The legs' gap is a clearance between two nets: DRC and FreeRouting hold it to the class
+    # clearance (0.2 mm by default), so the pair is sized at that gap, not the fab minimum.
+    min_gap = max(min_gap, PAIR_MIN_GAP_MM)
     st = board_stackup(board)
     size = getattr(board, "size_mm", None) or (100.0, 100.0)
     try:
@@ -469,7 +473,10 @@ def diff_pair_rules(board) -> list[dict[str, Any]]:
                     alt.append(f"4-layer stackup (0.2 mm to the plane): {f4['width_mm']:g} mm tracks")
             rec["impractical"] = True
             rec["notes"].append(f"needs {rec['width_mm']} mm tracks (practical limit {PRACTICAL_PAIR_WIDTH_MM:g} mm)"
-                                + (f"; alternatives: {'; '.join(alt)}" if alt else ""))
+                                + (f"; alternatives: {'; '.join(alt)}" if alt else "")
+                                + "; routed coupled at the default width meanwhile (impedance target not met)")
+            rec["width_mm_needed"] = rec["width_mm"]
+            rec["width_mm"] = max(min_w, 0.2)
         out.append(rec)
     board._diff_pair_rules_cache = out
     return out

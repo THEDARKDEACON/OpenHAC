@@ -1384,6 +1384,18 @@ def _phase_autoroute(state: CompileState) -> None:
             "PRO-002: FreeRouting will exclude locked net(s) %s (other nets still route).",
             blocked,
         )
+    # Declared differential pairs first, coupled and locked (ADR 0001); FreeRouting routes
+    # around them and joins any other pads on those nets. OPENHAC_PAIR_PREROUTE=0 turns it off.
+    if (os.environ.get("OPENHAC_PAIR_PREROUTE") or "1").strip().lower() not in ("0", "false", "no", "off") and \
+            getattr(state.board, "_diff_pairs", None):
+        try:
+            from openhac.compiler.pair_route import preroute_pairs
+
+            state.board._pair_route_records = preroute_pairs(  # type: ignore[attr-defined]
+                state.pcb_path, state.board)
+        except Exception as e:  # noqa: BLE001 - FreeRouting still routes the pair
+            logger.warning("Pair pre-routing skipped: %s", e)
+
     from openhac.compiler.autoroute_cli import freerouting_jars
 
     jars = freerouting_jars()
