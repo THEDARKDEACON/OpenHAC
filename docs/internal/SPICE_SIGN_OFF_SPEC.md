@@ -491,6 +491,26 @@ Stretch: auto-download with license allow-list.
 | **Acceptance criteria** | Skip/fail policy tests; tmp vendor-like lib bench passes. |
 | **Approach** | Pytest + env. |
 
+### SPS-062 — A non-converged operating point is not a result
+
+| Field | Content |
+|-------|---------|
+| **Severity** | P0 |
+| **Problem** | ngspice can print node voltages after every convergence aid failed (`source stepping failed`, `iteration limit reached`); the OP parser read them as a solution. |
+| **Target state** | `Board.simulate(run_ngspice=True)` raises `SPS-062` when the log says the OP did not converge. `gmin stepping failed` alone is not a failure. |
+| **Acceptance criteria** | `op_did_not_converge` unit tests (`tests/test_spice_generated.py`). |
+| **Approach** | `ngspice_runner.op_did_not_converge`. |
+
+### SPS-063 — Declared rails inside the datasheet supply range
+
+| Field | Content |
+|-------|---------|
+| **Severity** | P0 under sign-off; warning in handoff |
+| **Problem** | A part can be wired to a rail its datasheet forbids (the STM32 CAN example ran the TJA1051 VCC at 3.3 V; range 4.5–5.5 V) and nothing noticed. |
+| **Target state** | Generated models (L4-ANA-001) carry the datasheet supply limits; a declared rail outside them is written as `* datasheet-range` in the deck and logged; under sign-off `generate_spice` raises `SPS-063`. The benchmark marks such a board's SPICE state `fail`. |
+| **Acceptance criteria** | `tests/test_spice_generated.py` (range checks, sign-off refusal, benchmark state). |
+| **Approach** | `spice_generated.range_violations`, `spice_gen._emit_generated`. |
+
 ### SPS-035…039 — Reserved
 
 Stretch: `.temp` corners, Monte Carlo, Xyce.

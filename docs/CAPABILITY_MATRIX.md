@@ -41,7 +41,7 @@ Status values:
 | Decoupling / crystal load caps present | checked | from IR pin types and symbols (blocking in fabrication) |
 | Creepage / clearance tables | modelled | HV-001/002 DRU emission from approximate tables **not yet rebuilt from IEC 60664-1 / IPC-2221B** (L4-STD-002); every board above 60 Vdc / 30 Vrms carries a warning in the log and design report |
 | Connectivity ERC (ERC-001/003) | checked | on the frozen CircuitIR; ERC-003 compares net voltage to pin domains and catalog voltage ratings |
-| SPICE netlist + ngspice OP | modelled | sign-off gates. The deck builds and solves for passives, rails and modelled parts; MCUs and digital parts are omitted. The benchmark reports `incomplete` when nodes float or parts lack models (6 of 8 boards) |
+| SPICE netlist + ngspice OP | modelled | sign-off gates. The deck builds and solves; parts without a vendor model get a behavioural model generated from datasheet values on record (`openhac/database/datasheet_params.json`, 15 parts: regulators, op-amp, MOSFET, CAN transceiver, memories, sensor, MCUs as supply loads). Declared rails are checked against each modelled part's supply range (SPS-063). Benchmark: 5 of 8 boards `pass`; 3 `incomplete` (MAX3485, RP2040, UNO resonator/ESD parts have no record) |
 | SPICE AC/tran validation | checked | parsers present; probe kinds optional |
 | Monte Carlo / corners | modelled | temp sweep + MC scales (SPS-056) |
 | Auto per-pin decoupling instantiate | declared-only | intents via CTX-002 |

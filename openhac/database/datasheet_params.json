@@ -1,0 +1,887 @@
+{
+ "schema": "openhac.datasheet_params.v1",
+ "notes": "Electrical parameters read from the manufacturers' datasheets, for generated SPICE models. Every value names the document, revision, page and table it came from. Values are SI. Nothing here is estimated: a parameter the datasheet does not state is absent, and a model that needs it is not generated. 'typ' is the datasheet typical column; where only min/max are printed the record says so and the generator uses the stated basis. Read on 2026-12-08.",
+ "parts": [
+  {
+   "mpn": "NCP1117ST50T3G",
+   "aliases": [
+    "NCP1117ST50T3G",
+    "NCP1117ST50"
+   ],
+   "family": "regulator_linear",
+   "source": {
+    "doc": "onsemi NCP1117/D",
+    "rev": "Rev. 31, August 2021",
+    "url": "https://www.onsemi.com/pdf/datasheet/ncp1117-d.pdf"
+   },
+   "params": {
+    "vout": {
+     "typ": 5.0,
+     "min": 4.95,
+     "max": 5.05,
+     "unit": "V",
+     "cond": "Vin = 7.0 V, Iout = 10 mA, TA = 25 C",
+     "where": "p.3, Electrical Characteristics, Output Voltage, Fixed Output Devices, 5.0 V"
+    },
+    "dropout": {
+     "rows": [
+      {
+       "iout": 0.1,
+       "typ": 0.95,
+       "max": 1.1
+      },
+      {
+       "iout": 0.5,
+       "typ": 1.01,
+       "max": 1.15
+      },
+      {
+       "iout": 0.8,
+       "typ": 1.07,
+       "max": 1.2
+      }
+     ],
+     "unit": "V",
+     "cond": "measured at Vout - 100 mV",
+     "where": "p.3, Electrical Characteristics, Dropout Voltage"
+    },
+    "iq": {
+     "typ": 0.006,
+     "max": 0.01,
+     "unit": "A",
+     "cond": "5.0 V, Vin = 15 V",
+     "where": "p.4, Electrical Characteristics (continued), Quiescent Current",
+     "note": "The extracted text prints 'm' for both milli and micro on this page (the adjust-pin current reads '52 mA'). 6.0 mA is the reading consistent with onsemi NCP1117LP/D, which calls its 550 uA 'over 10 times lower than traditional 1117'."
+    },
+    "ilimit": {
+     "min": 1.0,
+     "typ": 1.5,
+     "max": 2.2,
+     "unit": "A",
+     "cond": "Vin - Vout = 5.0 V, TA = 25 C",
+     "where": "p.3, Output Current Limit"
+    },
+    "vin_max": {
+     "max": 20.0,
+     "unit": "V",
+     "cond": "absolute maximum",
+     "where": "p.2, Maximum Ratings, Input Voltage"
+    }
+   }
+  },
+  {
+   "mpn": "NCP1117LPST33T3G",
+   "aliases": [
+    "NCP1117LPST33T3G",
+    "NCP1117LPST33"
+   ],
+   "family": "regulator_linear",
+   "source": {
+    "doc": "onsemi NCP1117LP/D",
+    "rev": "Rev. 6, January 2024",
+    "url": "https://www.onsemi.com/pdf/datasheet/ncp1117lp-d.pdf"
+   },
+   "params": {
+    "vout": {
+     "typ": 3.3,
+     "min": 3.235,
+     "max": 3.365,
+     "unit": "V",
+     "cond": "TJ = 25 C, 4.8 V <= Vin <= 12 V, Io = 10 mA",
+     "where": "p.3, Table 3 Electrical Characteristics, NCP1117-3.3"
+    },
+    "dropout": {
+     "rows": [
+      {
+       "iout": 1.0,
+       "typ": 1.3,
+       "max": 1.4
+      }
+     ],
+     "unit": "V",
+     "cond": "TA = 25 C, measured at Vout - 100 mV",
+     "where": "p.3, Table 3, Dropout Voltage"
+    },
+    "iq": {
+     "typ": 0.00055,
+     "max": 0.0007,
+     "unit": "A",
+     "cond": "fixed versions, Vin = 12 V, Io = 10 mA",
+     "where": "p.3, Table 3, Quiescent Current IQFIX",
+     "note": "unit glyph is a non-ASCII micro sign in the PDF text layer"
+    },
+    "ilimit": {
+     "min": 1.1,
+     "unit": "A",
+     "cond": "Vin = 7 V, TA = 25 C",
+     "where": "p.3, Table 3, Current Limit"
+    },
+    "vin_max": {
+     "max": 18.0,
+     "unit": "V",
+     "cond": "DC input voltage, maximum rating",
+     "where": "p.2, Table 2 Maximum Ratings"
+    }
+   }
+  },
+  {
+   "mpn": "LP2985-33DBVR",
+   "aliases": [
+    "LP2985-33DBVR",
+    "LP2985-33DBV",
+    "LP2985-33"
+   ],
+   "family": "regulator_linear",
+   "source": {
+    "doc": "TI SLVS522S (LP2985, LP2985A)",
+    "rev": "Revised May 2025",
+    "url": "https://www.ti.com/lit/ds/symlink/lp2985.pdf"
+   },
+   "variant_note": "The datasheet lists a 'legacy chip' and a 'new chip'; the orderable part may ship as either. The legacy-chip column is used: its dropout and GND current are the larger of the two at 150 mA.",
+   "params": {
+    "vout": {
+     "typ": 3.3,
+     "unit": "V",
+     "cond": "fixed 3.3 V version (part number suffix -33)",
+     "where": "p.1 Features / p.5 output voltage tolerance"
+    },
+    "dropout": {
+     "rows": [
+      {
+       "iout": 0.0,
+       "typ": 0.001,
+       "max": 0.003
+      },
+      {
+       "iout": 0.001,
+       "typ": 0.007,
+       "max": 0.01
+      },
+      {
+       "iout": 0.01,
+       "typ": 0.04,
+       "max": 0.06
+      },
+      {
+       "iout": 0.05,
+       "typ": 0.12,
+       "max": 0.15
+      },
+      {
+       "iout": 0.15,
+       "typ": 0.28,
+       "max": 0.35
+      }
+     ],
+     "unit": "V",
+     "cond": "legacy chip, TJ = 25 C",
+     "where": "p.6, 5.5 Electrical Characteristics (continued), Dropout voltage"
+    },
+    "iq": {
+     "rows": [
+      {
+       "iout": 0.0,
+       "typ": 6.5e-05,
+       "max": 9.5e-05
+      },
+      {
+       "iout": 0.001,
+       "typ": 7.5e-05,
+       "max": 0.00011
+      },
+      {
+       "iout": 0.01,
+       "typ": 0.00012,
+       "max": 0.00022
+      },
+      {
+       "iout": 0.05,
+       "typ": 0.00035,
+       "max": 0.0006
+      },
+      {
+       "iout": 0.15,
+       "typ": 0.00085,
+       "max": 0.0012
+      }
+     ],
+     "unit": "A",
+     "cond": "GND pin current, legacy chip, TJ = 25 C",
+     "where": "p.6, 5.5 Electrical Characteristics (continued), IGND"
+    },
+    "v_en_on": {
+     "typ": 1.4,
+     "min": 1.6,
+     "unit": "V",
+     "cond": "ON/OFF input voltage, High = Output ON, legacy chip typ; 1.6 V guaranteed over temperature",
+     "where": "p.7, 5.5 Electrical Characteristics (continued), VON/OFF"
+    },
+    "v_en_off": {
+     "typ": 0.55,
+     "max": 0.15,
+     "unit": "V",
+     "cond": "ON/OFF input voltage, Low = Output OFF, legacy chip typ; 0.15 V guaranteed",
+     "where": "p.7, VON/OFF"
+    },
+    "i_en_high": {
+     "typ": 5e-06,
+     "unit": "A",
+     "cond": "ON/OFF input current at VON/OFF = 5 V, legacy chip",
+     "where": "p.7, ION/OFF"
+    },
+    "ilimit": {
+     "typ": 0.4,
+     "unit": "A",
+     "cond": "short output current, RL = 0, legacy chip",
+     "where": "p.7, IO(SC)"
+    },
+    "vin_max": {
+     "max": 16.0,
+     "unit": "V",
+     "cond": "recommended input range upper end",
+     "where": "p.1 Features, VIN range 2.5 V to 16 V"
+    }
+   },
+   "pins": {
+    "1": "VIN",
+    "2": "GND",
+    "3": "ON/OFF",
+    "4": "BYPASS",
+    "5": "VOUT"
+   }
+  },
+  {
+   "mpn": "LMV358IDR",
+   "aliases": [
+    "LMV358IDR",
+    "LMV358ID",
+    "LMV358I",
+    "LMV358"
+   ],
+   "family": "opamp",
+   "source": {
+    "doc": "TI SLOS263Y (LMV3xx)",
+    "rev": "Revised August 2023",
+    "url": "https://www.ti.com/lit/ds/symlink/lmv358.pdf"
+   },
+   "params": {
+    "avd": {
+     "typ": 100000.0,
+     "min": 15000.0,
+     "unit": "V/V",
+     "cond": "VCC = 5 V, RL = 2 kohm, TA = 25 C (100 V/mV)",
+     "where": "p.7, 6.8 Electrical Characteristics: VCC+ = 5 V, AVD"
+    },
+    "v_oh_drop": {
+     "typ": 0.01,
+     "unit": "V",
+     "cond": "output high = VCC - 10 mV typ, RL = 10 kohm to 2.5 V, VCC = 5 V",
+     "where": "p.7, 6.8, VO output swing high level"
+    },
+    "v_ol": {
+     "typ": 0.065,
+     "max": 0.18,
+     "unit": "V",
+     "cond": "output low, RL = 10 kohm to 2.5 V, VCC = 5 V",
+     "where": "p.7, 6.8, VO output swing low level"
+    },
+    "icc_total": {
+     "typ": 0.00021,
+     "max": 0.00044,
+     "unit": "A",
+     "cond": "LMV358I, both amplifiers, VCC = 5 V, TA = 25 C",
+     "where": "p.7, 6.8, ICC"
+    },
+    "iib": {
+     "typ": 1.5e-08,
+     "max": 2.5e-07,
+     "unit": "A",
+     "cond": "VCC = 5 V, TA = 25 C",
+     "where": "p.7, 6.8, IIB"
+    },
+    "vio": {
+     "typ": 0.0017,
+     "max": 0.007,
+     "unit": "V",
+     "cond": "VCC = 5 V, TA = 25 C; sign not specified",
+     "where": "p.7, 6.8, VIO"
+    },
+    "ios": {
+     "typ": 0.04,
+     "unit": "A",
+     "cond": "output short-circuit current, sourcing and sinking, VCC = 5 V",
+     "where": "p.7, 6.8, IOS"
+    },
+    "vcc_range": {
+     "min": 2.7,
+     "max": 5.5,
+     "unit": "V",
+     "cond": "single supply",
+     "where": "6.3 Recommended Operating Conditions"
+    }
+   }
+  },
+  {
+   "mpn": "FDN340P",
+   "aliases": [
+    "FDN340P"
+   ],
+   "family": "mosfet",
+   "source": {
+    "doc": "onsemi FDN340P/D",
+    "rev": "Rev. 9, May 2025",
+    "url": "https://www.onsemi.com/pdf/datasheet/fdn340p-d.pdf"
+   },
+   "params": {
+    "channel": {
+     "text": "P",
+     "where": "p.1, 'Single P-Channel'"
+    },
+    "vth": {
+     "typ": -0.8,
+     "min": -0.4,
+     "max": -1.5,
+     "unit": "V",
+     "cond": "VDS = VGS, ID = -250 uA",
+     "where": "p.2, On Characteristics, VGS(th)"
+    },
+    "rds_on": {
+     "rows": [
+      {
+       "vgs": -4.5,
+       "id": -2.0,
+       "typ": 0.06,
+       "max": 0.07
+      },
+      {
+       "vgs": -2.5,
+       "id": -1.7,
+       "typ": 0.082,
+       "max": 0.11
+      }
+     ],
+     "unit": "ohm",
+     "cond": "TJ = 25 C",
+     "where": "p.2, On Characteristics, RDS(on)"
+    },
+    "vsd": {
+     "typ": -0.7,
+     "max": -1.2,
+     "unit": "V",
+     "cond": "VGS = 0 V, IS = -0.42 A",
+     "where": "p.2, Drain-Source Diode Characteristics, VSD"
+    },
+    "is_diode": {
+     "max": -0.42,
+     "unit": "A",
+     "where": "p.2, IS"
+    },
+    "ciss": {
+     "typ": 7.79e-10,
+     "unit": "F",
+     "cond": "VDS = -10 V, VGS = 0 V, f = 1 MHz",
+     "where": "p.2, Dynamic Characteristics, Ciss"
+    },
+    "vds_max": {
+     "max": -20.0,
+     "unit": "V",
+     "where": "p.1, Maximum Ratings, VDSS"
+    },
+    "vgs_max": {
+     "max": 8.0,
+     "unit": "V",
+     "cond": "+/-8 V",
+     "where": "p.1, Maximum Ratings, VGSS"
+    }
+   }
+  },
+  {
+   "mpn": "TJA1051T/3,118",
+   "aliases": [
+    "TJA1051T/3,118",
+    "TJA1051T/3",
+    "TJA1051T3"
+   ],
+   "family": "interface",
+   "source": {
+    "doc": "NXP TJA1051 product data sheet",
+    "rev": "Rev. 9, 28 November 2017",
+    "url": "https://www.nxp.com/docs/en/data-sheet/TJA1051.pdf"
+   },
+   "op_state": "Normal mode, bus recessive: S low, TXD high, no bus traffic.",
+   "params": {
+    "icc": {
+     "typ": 0.005,
+     "max": 0.01,
+     "unit": "A",
+     "cond": "pin VCC, Normal mode, recessive, VTXD = VIO",
+     "where": "p.8, Table 7 Static characteristics, ICC"
+    },
+    "iio": {
+     "typ": 8e-05,
+     "max": 0.00025,
+     "unit": "A",
+     "cond": "pin VIO, Normal/Silent mode, recessive",
+     "where": "p.8, Table 7, IIO"
+    },
+    "v_bus_rec_ratio": {
+     "typ": 0.5,
+     "min": 2.0,
+     "max": 3.0,
+     "unit": "x VCC",
+     "cond": "VO(rec): 0.5 VCC typ (2 V min, 3 V max), Normal/Silent mode, no load",
+     "where": "p.9, Table 7, VO(rec)"
+    },
+    "ri_bus": {
+     "typ": 15000.0,
+     "min": 9000.0,
+     "max": 28000.0,
+     "unit": "ohm",
+     "cond": "input resistance, pins CANH and CANL, -2 V <= V <= +7 V; guaranteed by design",
+     "where": "p.9, Table 7, Ri"
+    },
+    "i_txd_pullup": {
+     "typ": 0.00015,
+     "min": 3e-05,
+     "max": 0.00026,
+     "unit": "A",
+     "cond": "TXD LOW-level input current, Normal mode, VTXD = 0 V (current out of the pin)",
+     "where": "p.8, Table 7, IIL pin TXD"
+    },
+    "i_s_pulldown": {
+     "typ": 4e-06,
+     "min": 1e-06,
+     "max": 1e-05,
+     "unit": "A",
+     "cond": "S HIGH-level input current, VS = VIO (current into the pin)",
+     "where": "p.8, Table 7, IIH pins S and EN"
+    },
+    "rxd_ioh": {
+     "typ": 0.003,
+     "min": 0.001,
+     "max": 0.008,
+     "unit": "A",
+     "cond": "RXD HIGH-level output current at VRXD = VIO - 0.4 V (current out of the pin)",
+     "where": "p.8, Table 7, IOH pin RXD"
+    },
+    "vcc_range": {
+     "min": 4.5,
+     "max": 5.5,
+     "unit": "V",
+     "cond": "supply voltage, pin VCC",
+     "where": "p.8, Table 7 Static characteristics, VCC"
+    },
+    "vio_range": {
+     "min": 2.8,
+     "max": 5.5,
+     "unit": "V",
+     "cond": "supply voltage on pin VIO",
+     "where": "p.8, Table 7, VIO"
+    }
+   }
+  },
+  {
+   "mpn": "W25Q128JVSIQ",
+   "aliases": [
+    "W25Q128JVSIQ",
+    "W25Q128JVS",
+    "W25Q128JV"
+   ],
+   "family": "memory",
+   "source": {
+    "doc": "Winbond W25Q128JV",
+    "rev": "Revision F, March 27, 2018",
+    "url": "https://www.winbond.com/resource-files/w25q128jv%20revf%2003272018%20plus.pdf"
+   },
+   "op_state": "Standby: /CS high, inputs at GND or VCC.",
+   "params": {
+    "icc_idle": {
+     "typ": 1e-05,
+     "max": 6e-05,
+     "unit": "A",
+     "cond": "standby current ICC1, /CS = VCC, VIN = GND or VCC",
+     "where": "p.62, 9.4 DC Electrical Characteristics, ICC1"
+    },
+    "ili": {
+     "max": 2e-06,
+     "unit": "A",
+     "cond": "input leakage, +/-2 uA",
+     "where": "p.62, 9.4, ILI"
+    }
+   },
+   "supply_pins": [
+    "VCC"
+   ],
+   "ground_pins": [
+    "GND"
+   ]
+  },
+  {
+   "mpn": "BMP280",
+   "aliases": [
+    "BMP280"
+   ],
+   "family": "sensor",
+   "source": {
+    "doc": "Bosch Sensortec BST-BMP280-DS001",
+    "rev": "Document revision 1.26, October 2021",
+    "url": "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf"
+   },
+   "op_state": "Sleep mode (power-on default).",
+   "params": {
+    "icc_idle": {
+     "typ": 1e-07,
+     "max": 3e-07,
+     "unit": "A",
+     "cond": "sleep current IDDSL, 25 C; typ at VDD = VDDIO = 1.8 V, max at 3.6 V",
+     "where": "Table 1 Parameter specification, Sleep current"
+    }
+   },
+   "supply_pins": [
+    "VDD"
+   ],
+   "ground_pins": [
+    "GND"
+   ]
+  },
+  {
+   "mpn": "B3S-1000",
+   "aliases": [
+    "B3S-1000",
+    "B3S-1000P"
+   ],
+   "family": "switch",
+   "source": {
+    "doc": "Omron B3S Sealed Tactile Switch (SMT)",
+    "rev": "as fetched 2026-12-08",
+    "url": "https://omronfs.omron.com/en_US/ecb/products/pdf/en-b3s.pdf"
+   },
+   "op_state": "Not pressed (contact form SPST-NO).",
+   "params": {
+    "r_insulation": {
+     "min": 100000000.0,
+     "unit": "ohm",
+     "cond": "100 Mohm min at 250 VDC",
+     "where": "Ratings/Characteristics, Insulation resistance"
+    },
+    "r_contact": {
+     "max": 0.1,
+     "unit": "ohm",
+     "cond": "initial value, 100 mohm max",
+     "where": "Ratings/Characteristics, Contact resistance"
+    },
+    "contact_form": {
+     "text": "SPST-NO",
+     "where": "Ratings/Characteristics, Contact form"
+    }
+   }
+  },
+  {
+   "mpn": "ABM3-16.000MHZ-B2-T",
+   "aliases": [
+    "ABM3-16.000MHZ-B2-T",
+    "ABM3-16.000MHZ-B2"
+   ],
+   "family": "crystal",
+   "source": {
+    "doc": "Abracon ABM3 Ceramic SMD Crystal",
+    "rev": "Revised 04-25-22",
+    "url": "https://abracon.com/Resonators/abm3.pdf"
+   },
+   "params": {
+    "frequency": {
+     "typ": 16000000.0,
+     "unit": "Hz",
+     "where": "part number, frequency field"
+    },
+    "r_insulation": {
+     "min": 500000000.0,
+     "unit": "ohm",
+     "cond": "@ 100 Vdc +/- 15 V",
+     "where": "p.1, Insulation Resistance"
+    },
+    "c0": {
+     "max": 7e-12,
+     "unit": "F",
+     "cond": "shunt capacitance",
+     "where": "p.1, Shunt capacitance (C0)"
+    },
+    "esr": {
+     "max": 40.0,
+     "unit": "ohm",
+     "cond": "16.000 <= F < 20.000 MHz, fundamental",
+     "where": "p.1, Equivalent series resistance (R1)"
+    },
+    "cl": {
+     "typ": 1.8e-11,
+     "unit": "F",
+     "cond": "standard load capacitance (no CL field in this part number); 'B2' = -20 to +70 C, +/-20 ppm",
+     "where": "p.1 Load capacitance; p.2 Options and Part Identification"
+    }
+   }
+  },
+  {
+   "mpn": "ATMEGA328P-PU",
+   "aliases": [
+    "ATMEGA328P-PU",
+    "ATMEGA328P-AU",
+    "ATMEGA328P"
+   ],
+   "family": "mcu",
+   "source": {
+    "doc": "Atmel-7810 ATmega328P Automotive datasheet",
+    "rev": "as fetched 2026-12-08",
+    "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf",
+    "note": "Automotive-grade document (TA -40 to +125 C); the commercial datasheet could not be fetched. Typical supply current and pull-up ranges are read from this document."
+   },
+   "op_state": "Active, 16 MHz, VCC = 5 V; I/O pins as high-impedance inputs.",
+   "params": {
+    "icc_active": {
+     "typ": 0.0092,
+     "max": 0.014,
+     "unit": "A",
+     "cond": "Active 16 MHz, VCC = 5 V",
+     "where": "DC Characteristics, Power Supply Current"
+    },
+    "r_reset_pullup": {
+     "min": 30000.0,
+     "max": 60000.0,
+     "unit": "ohm",
+     "where": "DC Characteristics, RRST"
+    },
+    "r_io_pullup": {
+     "min": 20000.0,
+     "max": 50000.0,
+     "unit": "ohm",
+     "where": "DC Characteristics, RPU"
+    },
+    "i_leak": {
+     "max": 1e-06,
+     "unit": "A",
+     "cond": "VCC = 5.5 V, pin low or high",
+     "where": "DC Characteristics, IIL / IIH"
+    }
+   },
+   "supply_pins": [
+    "VCC"
+   ],
+   "ground_pins": [
+    "GND",
+    "GND_1"
+   ],
+   "reset_pin": "RESET"
+  },
+  {
+   "mpn": "ATMEGA16U2-MU",
+   "aliases": [
+    "ATMEGA16U2-MU",
+    "ATMEGA16U2-AU",
+    "ATMEGA16U2"
+   ],
+   "family": "mcu",
+   "source": {
+    "doc": "Atmel 7799D ATmega8U2/16U2/32U2",
+    "rev": "7799D-AVR-11/10",
+    "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/doc7799.pdf"
+   },
+   "op_state": "Active, 16 MHz, VCC = 5 V, regulator enabled; I/O pins as high-impedance inputs; USB not attached.",
+   "params": {
+    "icc_active": {
+     "typ": 0.0135,
+     "max": 0.021,
+     "unit": "A",
+     "cond": "Active 16 MHz, VCC = 5 V, regulator enabled",
+     "where": "p.264-265, DC Characteristics, Power Supply Current"
+    },
+    "r_reset_pullup": {
+     "min": 30000.0,
+     "max": 60000.0,
+     "unit": "ohm",
+     "where": "p.264, DC Characteristics, RRST"
+    },
+    "r_io_pullup": {
+     "min": 20000.0,
+     "max": 50000.0,
+     "unit": "ohm",
+     "where": "p.264, RPU"
+    },
+    "i_leak": {
+     "max": 1e-06,
+     "unit": "A",
+     "cond": "VCC = 5.5 V, absolute value",
+     "where": "p.264, IIL / IIH"
+    }
+   },
+   "supply_pins": [
+    "VCC"
+   ],
+   "ground_pins": [
+    "GND",
+    "GND_1"
+   ],
+   "reset_pin": "RESET"
+  },
+  {
+   "mpn": "STM32F103C8T6",
+   "aliases": [
+    "STM32F103C8T6",
+    "STM32F103C8"
+   ],
+   "family": "mcu",
+   "source": {
+    "doc": "ST DS5319 STM32F103x8/xB",
+    "rev": "Rev 20",
+    "url": "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf"
+   },
+   "op_state": "Run mode, 72 MHz from external 8 MHz clock with PLL, all peripherals enabled, VDD = 3.3 V; I/O pins as high-impedance inputs.",
+   "params": {
+    "icc_active": {
+     "typ": 0.036,
+     "unit": "A",
+     "cond": "Run mode, code running from Flash, external clock, fHCLK = 72 MHz, all peripherals enabled, TA = 25 C, VDD = 3.3 V",
+     "where": "p.47, Table 17 Typical current consumption in Run mode"
+    },
+    "r_reset_pullup": {
+     "typ": 40000.0,
+     "min": 30000.0,
+     "max": 50000.0,
+     "unit": "ohm",
+     "cond": "NRST weak pull-up, VIN = VSS",
+     "where": "p.66, Table 39 NRST pin characteristics, RPU"
+    },
+    "i_leak": {
+     "max": 1e-06,
+     "unit": "A",
+     "cond": "standard I/Os, VSS <= VIN <= VDD",
+     "where": "Table 36 I/O static characteristics, Ilkg"
+    }
+   },
+   "supply_pins": [
+    "VDD",
+    "VDD_1"
+   ],
+   "ground_pins": [
+    "VSS",
+    "VSS_1"
+   ],
+   "reset_pin": "NRST"
+  },
+  {
+   "mpn": "AMS1117-3.3",
+   "aliases": [
+    "AMS1117-3.3",
+    "AMS1117CD-3.3",
+    "AMS1117CS-3.3",
+    "AMS1117-3V3"
+   ],
+   "family": "regulator_linear",
+   "source": {
+    "doc": "Advanced Monolithic Systems AMS1117 data sheet (DS1117)",
+    "rev": "undated; PDF created 2009-08-27",
+    "url": "http://www.advanced-monolithic.com/pdf/ds1117.pdf"
+   },
+   "variant_note": "datasheet of the original AMS part; second-source AMS1117 clones sold under the same MPN may differ",
+   "params": {
+    "vout": {
+     "typ": 3.3,
+     "min": 3.251,
+     "max": 3.349,
+     "unit": "V",
+     "cond": "AMS1117-3.3, VIN = 4.8 V, IOUT = 0 mA, TJ = 25 C",
+     "where": "p.2, Electrical Characteristics, Output Voltage"
+    },
+    "dropout": {
+     "rows": [
+      {
+       "iout": 0.8,
+       "typ": 1.1,
+       "max": 1.3
+      }
+     ],
+     "unit": "V",
+     "cond": "delta VOUT = 1 %, IOUT = 0.8 A (Note 4: higher above 0.8 A)",
+     "where": "p.3, Electrical Characteristics, Dropout Voltage"
+    },
+    "iq": {
+     "typ": 0.005,
+     "max": 0.011,
+     "unit": "A",
+     "cond": "(VIN - VOUT) = 1.5 V",
+     "where": "p.3, Electrical Characteristics, Quiescent Current"
+    },
+    "ilimit": {
+     "typ": 1.1,
+     "min": 0.9,
+     "max": 1.5,
+     "unit": "A",
+     "cond": "(VIN - VOUT) = 1.5 V",
+     "where": "p.3, Electrical Characteristics, Current Limit"
+    },
+    "i_load_min": {
+     "typ": 0.005,
+     "max": 0.01,
+     "unit": "A",
+     "cond": "minimum output current to maintain regulation, (VIN - VOUT) = 1.5 V (Note 5)",
+     "where": "p.3, Electrical Characteristics, Minimum Load Current"
+    },
+    "vin_max": {
+     "max": 15.0,
+     "unit": "V",
+     "cond": "input voltage, absolute maximum rating",
+     "where": "p.2, Absolute Maximum Ratings"
+    },
+    "theta_ja": {
+     "typ": 90.0,
+     "unit": "C/W",
+     "cond": "SOT-223 package; can vary with mounting (ground plane / power plane)",
+     "where": "p.2, Thermal Resistance"
+    }
+   }
+  },
+  {
+   "mpn": "24LC256-I/SN",
+   "aliases": [
+    "24LC256-I/SN",
+    "24LC256-I/P",
+    "24LC256-I/ST",
+    "24LC256-I/MS",
+    "24LC256"
+   ],
+   "family": "memory",
+   "source": {
+    "doc": "Microchip 24AA256/24LC256/24FC256 data sheet",
+    "rev": "DS20001203W, 2019",
+    "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/24AA256-24LC256-24FC256-Data-Sheet-20001203W.pdf"
+   },
+   "op_state": "Standby: no bus activity, SDA = SCL = VCC (pulled up).",
+   "params": {
+    "icc_idle": {
+     "max": 1e-06,
+     "unit": "A",
+     "cond": "standby current ICCS, SDA = SCL = VCC = 3.6 V, industrial temperature (no typical printed)",
+     "where": "p.3, Table 1-1 DC Characteristics, D9 ICCS"
+    },
+    "ili": {
+     "max": 1e-06,
+     "unit": "A",
+     "cond": "input leakage, VIN = VSS or VCC, +/-1 uA",
+     "where": "p.3, Table 1-1, D5 ILI"
+    },
+    "vcc_range": {
+     "min": 2.5,
+     "max": 5.5,
+     "unit": "V",
+     "cond": "24LC256 VCC range",
+     "where": "p.1, Device Selection Table"
+    }
+   },
+   "supply_pins": [
+    "VCC"
+   ],
+   "ground_pins": [
+    "GND",
+    "VSS"
+   ]
+  }
+ ]
+}

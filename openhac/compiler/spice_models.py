@@ -236,6 +236,14 @@ def collect_spice_coverage(
             )
             continue
         reason = spice_omit_reason(part, ref, island_names=island_names)
+        if reason in (None, "digital_core") and not part_has_registered_spice_model(part) and ref_prefix(ref) != "D":
+            from openhac.compiler.spice_generated import try_generate
+
+            gm, _why = try_generate(part)
+            if gm is not None:
+                rows.append({"ref": ref, "value": value, "module": module, "status": "modeled",
+                             "reason": f"generated behavioural model {gm.subckt} from datasheet parameters"})
+                continue
         if reason:
             rows.append(
                 {

@@ -143,6 +143,15 @@ Notable changes to OpenHaC. The package version in `pyproject.toml` is canonical
 - The benchmark runs a SPICE operating point per board and records whether it solves, floating nodes and how many parts have no model; a board that stops solving is a regression.
 - `openhac.database.electrical_params`: parameters in SI units with their test conditions (`Rds(on) 8.5 mOhm @ 4.5 V, 20 A`), read from the supplier's raw parametric strings first because the typed catalog fields drop conditions and are not reliably SI (`power_watts: 100` for "100mW", `reverse_leakage_current: 5` for "5uA@1kV"). Also: one part family for the catalog's many category spellings, the most complete row when a part number is duplicated, and lookup by MPN so parts declared offline get the catalog's numbers.
 
+### SPICE models from datasheet parameters
+
+- **Generated behavioural models** (L4-ANA-001/002/007, `openhac/compiler/spice_generated.py`): a part with no vendor or bundled model gets a `.subckt` built only from numbers in `openhac/database/datasheet_params.json`, each with its document, revision, page and table. Fixed linear regulators (output, dropout, ground current, enable thresholds), op-amps (gain, output swing, supply current), MOSFETs (LEVEL-1 from Vth and Rds(on), body diode), CAN transceivers (recessive bias, input resistance, pin currents), crystals and switches (open at DC), and memories, sensors and MCUs as supply loads with their reset pull-up. A family whose parameters are missing gets no model and the deck says which value is missing; choices the datasheet cannot make are listed in the model as assumptions. Records for 15 parts, including AMS1117-3.3 and 24LC256.
+- **A modelled regulator drives its rail**: no ideal source is placed in parallel (which made the matrix singular).
+- **Pins with no DC model** (MCU I/O) are tied to ground through 1 GOhm; the benchmark reports the nodes held only by those ties (`spice_hiz_nodes`) instead of calling them floating. Generated instances declare which pins they connect at DC (`*@dc`), so the floating-node check no longer treats a whole MCU as one node.
+- **Declared rails are checked against each modelled part's datasheet supply range** (SPS-063): a warning in handoff, an error under sign-off, `fail` in the benchmark. It found the STM32 CAN example running the TJA1051 transceiver at 3.3 V (range 4.5–5.5 V); VCC now comes from the 5 V USB rail with its own 100 nF, VIO stays at 3.3 V.
+- **A non-converged operating point is an error** (SPS-062): ngspice prints node voltages even after every convergence aid failed, and those were read as results.
+- Benchmark SPICE: 5 of 8 boards now `pass` (was 2): `esp32c3_usb_node`, `stm32_can_node` and `sensor_hub` are fully modelled. 23 generated models across 6 boards; every deck solves.
+
 ### Hands-off benchmark and reproducible boards
 
 - The benchmark is hermetic and headless: `OPENHAC_NO_DOTENV=1` (new) keeps a developer's `.env` out of the run (it force-overrides FreeRouting settings, including the GUI), and compiles pass `--no-freerouting-gui`. The JVM also gets `-Djava.awt.headless=true` whenever the GUI is off.

@@ -333,6 +333,46 @@ def _array_elements(part, node_of: dict[str, str]) -> list[tuple[str | None, str
     return [(node(str(i)), node(str(n + 1 - i))) for i in range(1, n // 2 + 1)]
 
 
+def _emit_generated(f, part, spice_id, gm, name_map, gnames, rails, *, signoff: bool = False) -> tuple[str, list[str]]:
+    """Instance line, DC-connectivity directives and high-impedance ties for a generated model.
+
+    A declared rail outside the part's datasheet supply range is written as a comment and logged;
+    under sign-off it is an error (SPS-063).
+    """
+    from openhac.compiler.spice_generated import DC_DIRECTIVE, HIZ_OHMS, HIZ_PREFIX, range_violations
+
+    net_of: dict[str, str | None] = {}
+    for pin in _iter_pins(part):
+        net_of.setdefault(_pin_num(pin), _pin_net_name(pin))
+    pin_node: dict[str, str] = {}
+    for num, _name in gm.terminals:
+        net = net_of.get(num)
+        if not net or str(net).upper().startswith("__NOCONNECT"):
+            pin_node[num] = f"NC_{spice_id}_{re.sub(r'[^A-Za-z0-9]', '_', num)}"
+        else:
+            pin_node[num] = name_map.get(net) or spice_token(net, ground_names=gnames)
+    nodes_list = [pin_node[num] for num, _ in gm.terminals]
+    sid = spice_id if spice_id.upper().startswith("X") else f"X{spice_id}"
+    line = f"{sid} {' '.join(nodes_list)} {gm.subckt}"
+    f.write(line + "\n")
+    for group in gm.dc_groups:
+        f.write(f"{DC_DIRECTIVE} {sid} {' '.join(dict.fromkeys(pin_node[n] for n in group))}\n")
+    for num in gm.hiz:
+        node = pin_node[num]
+        if node != "0":
+            f.write(f"{HIZ_PREFIX}{spice_id}_{re.sub(r'[^A-Za-z0-9]', '_', num)} {node} 0 {HIZ_OHMS}\n")
+    volts = {}
+    for rname, v in (rails or {}).items():
+        volts[name_map.get(rname) or spice_token(rname, ground_names=gnames)] = float(v)
+    violations = range_violations(gm, pin_node, volts)
+    for msg in violations:
+        f.write(f"* datasheet-range {spice_id}: {msg}\n")
+        logger.warning("SPICE %s: %s", spice_id, msg)
+    if signoff and violations:
+        raise OpenHaCError(f"SPS-063: {spice_id}: " + "; ".join(violations))
+    return line, nodes_list
+
+
 def graph_deck_pin_parity(instance_line: str, expected_nodes: list[str]) -> None:
     """SPS-006: instance node tokens must match expected (already sanitized) order."""
     toks = instance_line.strip().split()
@@ -395,6 +435,28 @@ def generate_spice(
                 "without allow_behavioral_spice_models."
             )
 
+    # Generated behavioural models from datasheet parameters (L4-ANA-001) for parts that have no
+    # registered model. Under sign-off they count as behavioural and need allow_behavioral.
+    generated: dict[int, Any] = {}
+    gen_reason: dict[int, str] = {}
+    if not signoff or allow_behavioral:
+        from openhac.compiler.spice_generated import try_generate
+
+        for part in parts:
+            rec = resolved.get(id(part))
+            if rec is not None and (rec.subckt or rec.kind == "primitive"):
+                continue
+            sid = _resolve_spice_id(part)
+            if _is_pwr_flag(part) or str(sid[:1]).upper() == "D":
+                continue
+            if spice_omit_reason(part, sid, island_names=island_names) in ("connector_mechanical", "out_of_island"):
+                continue
+            model, why = try_generate(part)
+            if model is not None:
+                generated[id(part)] = model
+            else:
+                gen_reason[id(part)] = why
+
     if signoff and rails:
         missing_power = []
         for n in net_names:
@@ -440,12 +502,33 @@ def generate_spice(
             for inc in includes_ordered:
                 f.write(f".include {inc}\n")
 
+            written_models: set[str] = set()
+            for part in parts:
+                gm = generated.get(id(part))
+                if gm is not None and gm.subckt not in written_models:
+                    written_models.add(gm.subckt)
+                    f.write(gm.text)
+
             for line in analysis_lines:
                 f.write(f"{line}\n")
 
+            # A rail that a modelled regulator produces is not also forced by an ideal source
+            # (the two in parallel make the matrix singular); the regulator sets it.
+            driven: dict[str, str] = {}
+            for part in parts:
+                gm = generated.get(id(part))
+                for num in getattr(gm, "drives", None) or ():
+                    for pin in _iter_pins(part):
+                        net = _pin_net_name(pin)
+                        if _pin_num(pin) == num and net:
+                            driven[name_map.get(net) or spice_token(net, ground_names=gnames)] = _resolve_spice_id(part)
             for rname, volts in sorted((rails or {}).items(), key=lambda kv: natural_key(kv[0])):
                 node = name_map.get(rname) or spice_token(rname, ground_names=gnames)
                 if node == "0":
+                    continue
+                if node in driven:
+                    f.write(f"* rail {rname} ({float(volts):g} V declared) is produced by {driven[node]} "
+                            "(generated model); no ideal source\n")
                     continue
                 vref = "V" + re.sub(r"[^A-Za-z0-9_]", "_", node)
                 if not vref[0].isalpha():
@@ -457,6 +540,14 @@ def generate_spice(
                 if spice_id in emitted_refs:
                     continue
                 if _is_pwr_flag(part):
+                    continue
+
+                gm = generated.get(id(part))
+                if gm is not None:
+                    gen_line, gen_nodes = _emit_generated(f, part, spice_id, gm, name_map, gnames, rails,
+                                                         signoff=signoff)
+                    emitted_refs.add(spice_id)
+                    instance_parity.append((gen_line, gen_nodes))
                     continue
 
                 omit = spice_omit_reason(part, spice_id, island_names=island_names)
@@ -585,9 +676,10 @@ def generate_spice(
                 elif len(nodes_list) >= 2:
                     # Handoff: do not emit U/Q/X as SPICE devices — those letters
                     # are BJTs, subcircuits, etc. Comment them out until a model exists.
+                    gen_why = gen_reason.get(id(part))
                     f.write(
                         f"* skipped {spice_id}: no SPICE model for {val!s} "
-                        f"(use --spice-signoff + vendor .lib)\n"
+                        + (f"(no generated model: {gen_why})\n" if gen_why else "(use --spice-signoff + vendor .lib)\n")
                     )
 
             probe_prints: list[str] = []

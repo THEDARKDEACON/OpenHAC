@@ -180,11 +180,12 @@ class ResetLedStraps(Module):
 class CanPhy(Module):
     def __init__(self) -> None:
         super().__init__("CanPhy")
-        self.v3v3, self.gnd = Net("3V3"), Net("GND")
+        self.v5, self.v3v3, self.gnd = Net("VBUS_5V"), Net("3V3"), Net("GND")
         self.tx, self.rx = Net("CAN_TX"), Net("CAN_RX")
         self.can_h, self.can_l = Net("CAN_H"), Net("CAN_L")
         self.phy = self.add(_mk("TJA1051", TJA1051))
-        self.phy["VCC"] += self.v3v3
+        # TJA1051T/3: VCC (transceiver) needs 4.5-5.5 V; VIO (logic side) follows the MCU at 3.3 V.
+        self.phy["VCC"] += self.v5
         self.phy["VIO"] += self.v3v3
         self.phy["GND"] += self.gnd
         self.phy["TXD"] += self.tx
@@ -193,21 +194,26 @@ class CanPhy(Module):
         self.phy["CANL"] += self.can_l
         self.phy["S"] += self.gnd
         self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
+        self.pwr_5v = self.declare_interface("pwr_5v", self.v5, self.gnd)
         self.can = self.declare_interface("can", self.tx, self.rx, self.gnd)
 
 
 class CanPassives(Module):
     def __init__(self) -> None:
         super().__init__("CanPassives")
-        self.v3v3, self.gnd = Net("3V3"), Net("GND")
+        self.v5, self.v3v3, self.gnd = Net("VBUS_5V"), Net("3V3"), Net("GND")
         self.can_h, self.can_l = Net("CAN_H"), Net("CAN_L")
         self.c = self.add(_mk("C_CAN_100N", C_0603("C_CAN_100N", "100nF")))
+        self.c_vcc = self.add(_mk("C_CAN_VCC_100N", C_0603("C_CAN_VCC_100N", "100nF")))
+        self.c_vcc[1] += self.v5
+        self.c_vcc[2] += self.gnd
         self.r = self.add(_mk("R_CAN_120", R_0805("R_CAN_120", "120")))
         self.c[1] += self.v3v3
         self.c[2] += self.gnd
         self.r[1] += self.can_h
         self.r[2] += self.can_l
         self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
+        self.pwr_5v = self.declare_interface("pwr_5v", self.v5, self.gnd)
 
 
 class EepromChip(Module):
@@ -294,6 +300,8 @@ def build_board() -> Board:
     board.connect(ldo.pwr_out, straps.pwr)
     board.connect(ldo.pwr_out, can.pwr)
     board.connect(ldo.pwr_out, can_p.pwr)
+    board.connect(usb.pwr, can.pwr_5v)
+    board.connect(usb.pwr, can_p.pwr_5v)
     board.connect(ldo.pwr_out, ee.pwr)
     board.connect(ldo.pwr_out, ee_pu.pwr)
     board.connect(ldo.pwr_out, hdr.pwr)

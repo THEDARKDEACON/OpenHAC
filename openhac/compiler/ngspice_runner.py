@@ -103,17 +103,43 @@ def phase_margin_deg(freqs: list[float], mags_db: list[float], phases_deg: list[
     return float("nan")
 
 
-def floating_nodes_in_netlist(cir_text: str) -> list[str]:
-    """SPS-058: nodes with no DC path to 0 (undirected adjacency over devices)."""
+def floating_nodes_in_netlist(cir_text: str, *, ignore_prefixes: tuple[str, ...] = ()) -> list[str]:
+    """SPS-058: nodes with no DC path to 0 (undirected adjacency over devices).
+
+    A subcircuit instance joins all its terminals, unless ``*@dc <instance> n1 n2 ...`` lines
+    follow it (generated models): then only the nodes listed together are joined. Devices whose
+    name starts with one of *ignore_prefixes* (e.g. ``RHIZ_``) are left out, which finds the
+    nodes held only by those devices.
+    """
     # Tokenize device lines: first token is ref, remaining tokens until value are nodes.
     adj: dict[str, set[str]] = {}
+    dc_groups: dict[str, list[list[str]]] = {}
+    for ln in (cir_text or "").splitlines():
+        if ln.startswith("*@dc "):
+            toks = ln.split()[1:]
+            if len(toks) >= 2:
+                dc_groups.setdefault(toks[0].lower(), []).append([t.lower() for t in toks[1:]])
+    ignore = tuple(x.lower() for x in ignore_prefixes)
     # Device lines only: ``[ \t]`` (not ``\s``) so a control word such as ``run`` cannot
     # swallow the next line, and the .control ... .endc script is not netlist at all.
     device_re = re.compile(r"^([RCLVIDEFGHTWXYQJM]\S*)[ \t]+(.+)$", re.IGNORECASE)
     netlist = re.sub(r"(?ims)^\s*\.control\b.*?^\s*\.endc\b", "", cir_text or "")
+    # Subcircuit bodies are internal to their instances, not top-level devices.
+    netlist = re.sub(r"(?ims)^\s*\.subckt\b.*?^\s*\.ends\b[^\n]*", "", netlist)
     for m in filter(None, (device_re.match(ln) for ln in netlist.splitlines())):
         rest = m.group(2).strip()
         if rest.startswith("*"):
+            continue
+        ref = m.group(1).lower()
+        if ignore and ref.startswith(ignore):
+            continue
+        if ref in dc_groups:
+            for group in dc_groups[ref]:
+                for a in group:
+                    adj.setdefault(a, set()).update(x for x in group if x != a)
+            # Terminals outside every group still exist as nodes.
+            for t in rest.split()[:-1]:
+                adj.setdefault(t.lower() if t != "0" else "0", set())
             continue
         toks = rest.split()
         # Drop trailing model/value tokens that are clearly not nodes (contain units / leading digit only value)
@@ -147,6 +173,27 @@ def floating_nodes_in_netlist(cir_text: str) -> list[str]:
                 stack.append(nxt)
     floating = sorted(n for n in adj if n not in seen and n != "0")
     return floating
+
+
+_NO_CONVERGENCE = (
+    "source stepping failed",
+    "simulation(s) aborted",
+    "iteration limit reached",
+    "no convergence",
+)
+
+
+def op_did_not_converge(log_text: str) -> str | None:
+    """The ngspice message saying the operating point did not converge, or None.
+
+    ngspice can print node voltages after every convergence aid failed; those values are not a
+    solution. ``gmin stepping failed`` alone is not a failure (source stepping may still succeed).
+    """
+    low = (log_text or "").lower()
+    for msg in _NO_CONVERGENCE:
+        if msg in low:
+            return msg
+    return None
 
 
 def parse_ngspice_op_voltages(text: str) -> dict[str, float]:

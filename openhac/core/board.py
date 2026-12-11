@@ -1428,6 +1428,14 @@ class Board:
                 log_path = run_ngspice_headless(cir_path, log_path=Path(lp) if lp is not None else None)
                 audit["ngspice_log"] = log_path
                 text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+                from openhac.compiler.ngspice_runner import op_did_not_converge
+
+                bad = op_did_not_converge(text)
+                if bad:
+                    raise OpenHaCError(
+                        f"SPS-062: ngspice operating point did not converge ({bad}); "
+                        f"the printed node voltages are not a solution. See {log_path}."
+                    )
                 volts = parse_ngspice_op_voltages(text)
                 audit["op_voltages"] = volts
                 # SPS-061: feed currents/power into ElectricalContext consumers.

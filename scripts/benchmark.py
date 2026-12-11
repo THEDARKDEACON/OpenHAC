@@ -195,17 +195,35 @@ def _run_spice(board: dict, out: Path, env: dict, *, timeout: int) -> dict:
         res["spice_unmodelled_parts"] = sum(1 for ln in skipped if "no SPICE model" in ln)
         from openhac.compiler.ngspice_runner import floating_nodes_in_netlist
 
-        res["spice_floating_nodes"] = len(floating_nodes_in_netlist(text))
+        floating = floating_nodes_in_netlist(text)
+        res["spice_floating_nodes"] = len(floating)
+        # Nodes held only by the 1 Gohm ties of high-impedance pins (MCU I/O, an unplugged USB
+        # line): the deck solves, but their operating-point voltage means nothing. No-connect
+        # pins are excluded. Reported, not failed: the real circuit is high-impedance there too.
+        from openhac.compiler.spice_generated import HIZ_PREFIX
+
+        hiz = set(floating_nodes_in_netlist(text, ignore_prefixes=(HIZ_PREFIX,))) - set(floating)
+        res["spice_hiz_nodes"] = len([n for n in hiz if not n.startswith("nc_")])
+        res["spice_generated_models"] = len({ln.split()[1] for ln in text.splitlines()
+                                             if ln.startswith(".subckt OH_")})
+        res["spice_datasheet_range_warnings"] = sum(1 for ln in text.splitlines()
+                                                    if ln.startswith("* datasheet-range "))
         # A pass means the circuit was actually modelled (L4-ANA-001): a deck that solves with
         # floating nodes or unmodelled parts is incomplete, not ok.
         if not ok:
             res.update(spice_state="fail", spice_reason="ngspice did not solve the deck")
+        elif res["spice_datasheet_range_warnings"]:
+            # A declared rail outside a part's datasheet supply range is a design error.
+            res.update(spice_state="fail",
+                       spice_reason=f"{res['spice_datasheet_range_warnings']} supply rail(s) outside the datasheet range")
         elif res["spice_floating_nodes"] or res["spice_unmodelled_parts"]:
             res.update(spice_state="incomplete",
                        spice_reason=f"{res['spice_floating_nodes']} floating node(s), "
                                     f"{res['spice_unmodelled_parts']} unmodelled part(s)")
         else:
             res["spice_state"] = "pass"
+            if res["spice_hiz_nodes"]:
+                res["spice_reason"] = f"{res['spice_hiz_nodes']} high-impedance node(s) with no meaningful OP voltage"
     return res
 
 
