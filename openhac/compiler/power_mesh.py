@@ -670,7 +670,8 @@ def _is_connector(reason: str) -> bool:
 
 
 def _resolve_by_series_groups(*, nets, unresolved, ground_nets, parts, nets_of_ref, pad_total, pads_on, conns_on,
-                              entry_src, upstream, rail_entry_conns, report) -> None:
+                              entry_src, upstream, rail_entry_conns, report,
+                              declared: dict[str, list[str]] | None = None) -> None:
     """Entries of the rails no stronger rule resolved, from the series paths between nets.
 
     Nets joined by two-pin series parts (fuse, ferrite, inductor, diode, resistor <= 1 ohm) form
@@ -678,8 +679,11 @@ def _resolve_by_series_groups(*, nets, unresolved, ground_nets, parts, nets_of_r
     output) or one with exactly one connector. A group with exactly one source feeds the others
     along its series tree from that source; a net reached by two paths, a net with more than one
     connector, and every net of a group with competing sources stay ``incomplete``, naming the
-    candidates. A net with no series part behaves as a group of one.
+    candidates. A net with no series part behaves as a group of one. A group holding a declared
+    entry (``declared``, on a rail or on a net upstream of one) takes it as its only source: a
+    declaration settles what a connector could only suggest.
     """
+    declared = declared or {}
     edges: dict[str, list[tuple[str, str]]] = defaultdict(list)  # net -> [(part, other net)]
     for ref, rnets in nets_of_ref.items():
         kind = parts[ref].kind if ref in parts else ""
@@ -701,9 +705,16 @@ def _resolve_by_series_groups(*, nets, unresolved, ground_nets, parts, nets_of_r
                 if o not in seen:
                     seen.add(o)
                     stack.append(o)
-        strong = [n for n in group if n in entry_src]
-        weak = [n for n in group if n not in entry_src and len(conns_on(n)) == 1]
-        many = [n for n in group if n not in entry_src and len(conns_on(n)) > 1]
+        decl = [n for n in group if n in declared]
+        if decl:
+            for n in decl:
+                if n not in entry_src:
+                    entry_src[n] = [(r, num) for r in declared[n] for num in pads_on.get((r, n), [])]
+            strong, weak, many = decl, [], []
+        else:
+            strong = [n for n in group if n in entry_src]
+            weak = [n for n in group if n not in entry_src and len(conns_on(n)) == 1]
+            many = [n for n in group if n not in entry_src and len(conns_on(n)) > 1]
         roots = strong + weak
         if len(roots) == 1 and not many:
             root = roots[0]
@@ -937,7 +948,7 @@ def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: 
     _resolve_by_series_groups(
         nets=nets, unresolved=unresolved, ground_nets=ground_nets, parts=parts, nets_of_ref=nets_of_ref,
         pad_total=pad_total, pads_on=pads_on, conns_on=conns_on, entry_src=entry_src, upstream=upstream,
-        rail_entry_conns=rail_entry_conns, report=report)
+        rail_entry_conns=rail_entry_conns, report=report, declared=entries)
     for n in nets:
         if n not in ground_nets:
             continue

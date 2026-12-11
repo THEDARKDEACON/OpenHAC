@@ -511,3 +511,18 @@ def test_resistance_read_from_catalog_names_like_the_spice_deck():
     assert parse_ohms("R_USB_DP_22R") == 22.0
     assert series_kind("Device:R", "R_SHUNT_0R01", "") == "shunt"
     assert series_kind("Device:R", "R_PULLUP_10K", "") == ""
+
+
+@needs_ngspice
+def test_a_declared_entry_upstream_of_a_rail_settles_or_ing_diodes(tmp_path):
+    """Same board as the ambiguous OR-ing case; the designer declares J1 on VA (not a rail itself)."""
+    pads = [_pad("J1", "1", "VA", 0, 0), _pad("J1", "2", "GND", 0, 10), _pad("J2", "1", "VB", 0, 20),
+            _pad("J2", "2", "GND", 0, 30), _pad("D1", "1", "VA", 10, 0), _pad("D1", "2", "VOR", 12, 0),
+            _pad("D2", "1", "VB", 10, 20), _pad("D2", "2", "VOR", 12, 20), _pad("R9", "1", "VOR", 30, 5),
+            _pad("R9", "2", "GND", 30, 10)]
+    deck = _deck("V_VA VA 0 DC 5", "V_VB VB 0 DC 5", "V_VOR VOR 0 DC 4.7", "R9 VOR 0 100",
+                 skipped=[("J1", CONN), ("J2", CONN)])
+    parts = {"D1": PartInfo("D1", kind="diode"), "D2": PartInfo("D2", kind="diode"), "R9": PartInfo("R9")}
+    rep = analyze(_chain(pads), deck, rails={"VOR": 4.7}, ground_nets={"GND"}, budgets={}, parts=parts,
+                  entries={"VA": ["J1"]}, work=tmp_path)
+    assert rep["nets"]["VOR"]["entry"] == "through D1 (diode) from VA"
