@@ -566,6 +566,11 @@ def apply_mounting_hole_intents(pcb, board, pcbnew_mod) -> int:
             fp.SetReference(f"H{i}")
         except Exception as e:
             logger.debug("pcb_postprocess optional path failed: %s", e)
+        # KiCad saves footprints in UUID order and that order reaches the DSN: a random UUID per
+        # hole changed FreeRouting's result between compiles of the same design.
+        from openhac.compiler.pcb_placement import _set_deterministic_uuid
+
+        _set_deterministic_uuid(fp, pcbnew_mod, f"H{i}")
         try:
             fp.SetValue(fp_name)
         except Exception as e:

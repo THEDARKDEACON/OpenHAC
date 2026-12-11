@@ -660,7 +660,7 @@ def _satellites(adapter: BoardAdapter, board: Any) -> dict[str, str]:
     pads = {r: adapter.pads(r) for r in refs}
     npads = {r: len({p[0] for p in pads[r] if p[0]}) for r in refs}
     out: dict[str, str] = {cap: ic for cap, (ic, _rail, _f) in pa.decaps.items() if cap in pads and ic in pads}
-    for xt in pa.crystals & set(refs):
+    for xt in sorted(pa.crystals & set(refs), key=_natural):
         nets = {p[1] for p in pads[xt] if p[1] and p[1] not in pa.power_nets}
         best = max((r for r in refs if r != xt and npads[r] >= 5),
                    key=lambda r: (sum(1 for p in pads[r] if p[1] in nets), -_natural(r)[1]), default=None)

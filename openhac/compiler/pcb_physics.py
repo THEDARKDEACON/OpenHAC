@@ -798,6 +798,30 @@ def _default_leftover_width_um(board=None, default_width_um: int = 200) -> int:
     return um
 
 
+def _dsn_class_blocks(text: str, start: int = 0) -> list[tuple[str, list[str], float | None, float | None]]:
+    """(name, nets, width um, clearance um) of each ``(class ...)`` block after *start*."""
+    out = []
+    i = text.find("(class ", start)
+    while i >= 0:
+        depth, j = 0, i
+        while j < len(text):
+            if text[j] == "(":
+                depth += 1
+            elif text[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        block = text[i:j + 1]
+        head = block[len("(class "):].split("(", 1)[0].split()
+        w = re.search(r"\(width\s+([\d.]+)\)", block)
+        c = re.search(r"\(clearance\s+([\d.]+)\)", block)
+        if head:
+            out.append((head[0], head[1:], float(w.group(1)) if w else None, float(c.group(1)) if c else None))
+        i = text.find("(class ", j + 1)
+    return out
+
+
 def patch_dsn_ipc_widths(
     dsn_path: str | Path,
     net_widths_mm: dict[str, float],
@@ -846,9 +870,23 @@ def patch_dsn_ipc_widths(
         clear_um[cls] = clr
 
     # Collect all net names already declared so leftovers stay in default
-    declared = set(re.findall(r"\(\s*net\s+(\S+)", text))
+    declared = set(re.findall(r"\(\s*net\s+([^\s()]+)", text))
     assigned = {n for nets in buckets.values() for n in nets}
-    leftover = sorted(n for n in declared if n not in assigned)
+    # A net without a current rating keeps the class the board gave it (a differential pair
+    # sized on the stackup); only nets in KiCad's default class take the fab-floor width.
+    own: dict[str, tuple[str, int, int]] = {}
+    for name, nets, w_um, c_um in _dsn_class_blocks(text, net_idx):
+        if name.strip('"') in ("kicad_default", "Default") or w_um is None:
+            continue
+        for n in nets:
+            if n not in assigned:
+                own[n] = (name, int(round(w_um)), int(round(c_um if c_um is not None else w_um)))
+    leftover = sorted(n for n in declared if n not in assigned and n not in own)
+    kept: dict[str, list[str]] = {}
+    for n, (name, w_um, c_um) in sorted(own.items()):
+        kept.setdefault(name, []).append(n)
+        width_um.setdefault(name, w_um)
+        clear_um.setdefault(name, c_um)
 
     class_blocks: list[str] = []
     for cls, nets in buckets.items():
@@ -869,6 +907,12 @@ def patch_dsn_ipc_widths(
             width_um[cls] / 1000.0,
             len(nets),
         )
+    for cls, nets in kept.items():
+        class_blocks.append(
+            f"    (class {cls} {' '.join(nets)}\n      (rule\n        (width {width_um[cls]})\n"
+            f"        (clearance {clear_um[cls]})\n      )\n    )"
+        )
+        logger.info("IPC/DSN: class %s kept → width %d µm for %d net(s)", cls, width_um[cls], len(nets))
     if leftover:
         class_blocks.append(
             "    (class kicad_default "
@@ -943,7 +987,7 @@ def patch_dsn_net_rules(dsn_path: str | Path, rules: dict[str, tuple[float, floa
     if not rules or not path.is_file():
         return 0
     text = path.read_text(encoding="utf-8", errors="replace")
-    declared = set(re.findall(r"\(\s*net\s+(\S+)", text))
+    declared = set(re.findall(r"\(\s*net\s+([^\s()]+)", text))
     rules = {n: r for n, r in rules.items() if n in declared}
     if not rules:
         return 0
