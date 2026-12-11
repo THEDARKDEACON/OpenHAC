@@ -1,0 +1,11 @@
+{
+  "schema": "openhac.benchmark_boards.v1",
+  "notes": "Held-out boards (written 2026-12-11). Not developed against: run only at milestones (python scripts/benchmark.py --boards benchmarks/heldout.json), report beside the dev set, and never change the tool to fix one of these without first adding a synthetic counter-case test that shows the same fault. They use parts and topologies the dev boards do not: Ethernet pairs, a series reverse-protection diode and an isolated field ground, an analog supply behind a ferrite, a USB-UART bridge with two SPI buses, and a cascaded 1.8 V domain with a level translator.",
+  "boards": [
+    {"name": "eth_w5500_node", "class": "B", "script": "benchmarks/heldout/eth_w5500_node.py", "goal": "handoff", "schematic": true},
+    {"name": "rugged_12v_io", "class": "B", "script": "benchmarks/heldout/rugged_12v_io.py", "goal": "handoff", "schematic": true},
+    {"name": "analog_daq", "class": "B", "script": "benchmarks/heldout/analog_daq.py", "goal": "handoff", "schematic": true},
+    {"name": "esp32s3_logger", "class": "B", "script": "benchmarks/heldout/esp32s3_logger.py", "goal": "handoff", "schematic": true},
+    {"name": "mixed_voltage_sensors", "class": "B", "script": "benchmarks/heldout/mixed_voltage_sensors.py", "goal": "handoff", "schematic": true}
+  ]
+}

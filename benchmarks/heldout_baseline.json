@@ -1,0 +1,201 @@
+{
+  "results": [
+    {
+      "name": "eth_w5500_node",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 34,
+      "placed": 34,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [
+        "generic"
+      ],
+      "routing_state": "fail",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "spice_state": "fail",
+      "constraints_state": "pass",
+      "pi_state": "incomplete",
+      "drc_errors": 1,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 0
+    },
+    {
+      "name": "rugged_12v_io",
+      "class": "B",
+      "goal": "handoff",
+      "compile_ok": true,
+      "exit_code": 0,
+      "seconds": 16.9,
+      "parts": 36,
+      "placed": 36,
+      "autoroute_path": "freerouting",
+      "footprints": 36,
+      "track_segments": 189,
+      "track_length_mm": 687.1,
+      "vias": 4,
+      "zones": 1,
+      "board_w_mm": 77.61,
+      "board_h_mm": 66.55,
+      "board_area_mm2": 5164.9,
+      "drc_ran": true,
+      "drc_errors": 0,
+      "drc_warnings": 24,
+      "unconnected": 0,
+      "drc_top_types": {
+        "silk_overlap": 13,
+        "silk_over_copper": 11
+      },
+      "drc_error_types": {},
+      "routing_state": "pass",
+      "erc_ran": true,
+      "erc_errors": 1,
+      "erc_warnings": 4,
+      "sch_defects": 3,
+      "sch_sheets": 6,
+      "sch_quality": {
+        "sheets": 6,
+        "symbols": 57,
+        "power_symbols": 24,
+        "wires": 96,
+        "labels": 25,
+        "text_overlaps": 2,
+        "symbol_overlaps": 0,
+        "text_over_symbols": 0,
+        "outside_frame": 0,
+        "in_title_block": 0,
+        "wire_crossings": 0,
+        "wires_through_symbols": 0,
+        "wire_overlaps": 1,
+        "details": [
+          "rugged_12v_io.Aux.kicad_sch: text 'GND' overlaps 'SENSE_12V'",
+          "rugged_12v_io.FieldInput.kicad_sch: text 'GND_FIELD' overlaps 'PWR_FLAG'",
+          "rugged_12v_io.Input.kicad_sch: overlapping wires at (162.56, 119.38)"
+        ],
+        "defects": 3
+      },
+      "erc_state": "fail",
+      "schematic_state": "fail",
+      "constraints_state": "pass",
+      "spice_skipped_parts": 7,
+      "spice_unmodelled_parts": 1,
+      "spice_floating_nodes": 0,
+      "spice_hiz_nodes": 0,
+      "spice_generated_models": 4,
+      "spice_datasheet_range_warnings": 0,
+      "spice_state": "incomplete",
+      "spice_reason": "0 floating node(s), 1 unmodelled part(s)",
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "fab_fail": [],
+      "asm_ok": [
+        "generic"
+      ],
+      "asm_fail": [
+        "jlc"
+      ],
+      "fab_issues": {
+        "asm:jlc": [
+          "23 parts have no LCSC Part # (the assembler cannot source them)"
+        ]
+      },
+      "fab_summary": "3/3",
+      "asm_summary": "1/2",
+      "pi_state": "incomplete",
+      "pi_drop_mv": {
+        "JACK_12V": null,
+        "V12P": null,
+        "V3V3": 0.0,
+        "V5": 0.294,
+        "GND": null
+      },
+      "thermal_hottest_c": 286.18,
+      "thermal_total_w": 3.955,
+      "pi_reason": "JACK_12V: more than one possible source joined by series parts (J4 on JACK_12V; J2 on V12P; J2 on COIL_DRAIN): declare the entry; JACK_12V: no SPICE model and no declared current budget for D4: their draw is unknown and left out; V12P: more than one possible source joined by series parts (J4 on JACK_12V; J2 on V12P; J2 on COIL_DRAIN): declare the entry; V12P: no SPICE model for D2, D4: the declared budget 0.35 A minus 20.5 mA drawn by modelled parts is split evenly (165 mA each); GND: where current returns is unknown: connectors J1, J2, J4 (declare the entry)"
+    },
+    {
+      "name": "analog_daq",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 42,
+      "placed": 42,
+      "fab_files_ok": true,
+      "fab_ok": [],
+      "asm_ok": [
+        "generic"
+      ],
+      "routing_state": "fail",
+      "erc_state": "pass",
+      "schematic_state": "pass",
+      "spice_state": "incomplete",
+      "constraints_state": "pass",
+      "pi_state": "incomplete",
+      "drc_errors": 8,
+      "unconnected": 1,
+      "erc_errors": 0,
+      "sch_defects": 0
+    },
+    {
+      "name": "esp32s3_logger",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 31,
+      "placed": 31,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [
+        "generic"
+      ],
+      "routing_state": "pass",
+      "erc_state": "fail",
+      "schematic_state": "fail",
+      "spice_state": "incomplete",
+      "constraints_state": "pass",
+      "pi_state": "pass",
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 4,
+      "sch_defects": 6
+    },
+    {
+      "name": "mixed_voltage_sensors",
+      "class": "B",
+      "compile_ok": true,
+      "parts": 46,
+      "placed": 46,
+      "fab_files_ok": true,
+      "fab_ok": [
+        "generic_2layer",
+        "jlc",
+        "oshpark_2layer"
+      ],
+      "asm_ok": [
+        "generic"
+      ],
+      "routing_state": "pass",
+      "erc_state": "pass",
+      "schematic_state": "fail",
+      "spice_state": "incomplete",
+      "constraints_state": "pass",
+      "pi_state": "pass",
+      "drc_errors": 0,
+      "unconnected": 0,
+      "erc_errors": 0,
+      "sch_defects": 1
+    }
+  ]
+}
