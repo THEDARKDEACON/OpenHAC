@@ -324,17 +324,152 @@ def emit_impedance_netclasses(board) -> list[dict[str, Any]]:
             w = solve_microstrip_width_mm(z0, sub)
             out.append({"nets": nets, "z0_ohm": microstrip_z0(w, sub), "width_mm": w, "geometry": "microstrip"})
 
-    for pair in getattr(board, "_diff_pairs", None) or []:
-        if not isinstance(pair, dict):
-            continue
-        zdiff = float(pair.get("zdiff") or pair.get("impedance_ohm") or 90.0)
-        nets = [pair.get("pos") or pair.get("a"), pair.get("neg") or pair.get("b")]
-        tol = float(pair.get("length_match_mm") or pair.get("skew_mm") or 0.1)
-        d: dict[str, Any] = dict(solve_diff_pair_mm(zdiff, sub))
-        d["nets"] = [n for n in nets if n]
-        d["length_match_mm"] = tol
+    for rule in diff_pair_rules(board):
+        d: dict[str, Any] = dict(rule)
         d["geometry"] = "diff_pair"
+        d["model"] = "2D field solve on the board stackup"
         out.append(d)
+        bad = rule.get("impractical") or not rule.get("reachable", True)
+        for note in rule.get("notes", []):
+            (logger.warning if bad else logger.info)("SIG-011 %s: %s", rule.get("name") or "/".join(rule["nets"]), note)
 
     board._impedance_netclasses = out  # type: ignore[attr-defined]
+    return out
+
+
+# --- Pair sizing on the board's own stackup (2D field solve) -------------------------------
+PRACTICAL_PAIR_WIDTH_MM = 0.8  # wider than this does not leave connector / IC pads cleanly (stated)
+_PAIR_CACHE: dict[tuple, dict[str, Any]] = {}
+
+
+def _pair_zdiff(geom: dict, w: float, gap: float, coplanar: float | None = None) -> float:
+    from openhac.compiler.field2d import microstrip, solve, stripline
+
+    if geom["kind"] == "stripline":
+        cs = stripline(w, geom["h_above_mm"] + geom["h_below_mm"], geom["t_mm"], geom["er"], gap=gap, n=2)
+    else:
+        cs = microstrip(w, geom["h_mm"], geom["t_mm"], geom["er"], gap=gap, n=2, coplanar_gap=coplanar)
+    return solve(cs).z_diff()
+
+
+def size_pair_on_stackup(stackup, layer: str, zdiff: float, *, min_w: float, min_gap: float,
+                         coplanar_gap: float | None = None, max_w: float = 3.0) -> dict[str, Any]:
+    """Width for *zdiff* at the tightest allowed gap (*min_gap*: tight coupling keeps the pair
+    together through bends), from a field solve of the layer's real geometry. Returns width,
+    gap, the solved Zdiff and whether it is reachable inside [min_w, max_w]."""
+    geom = stackup.geometry(layer)
+    if geom["kind"] == "none":
+        return {"reachable": False, "why": f"{layer} has no reference plane in the stackup"}
+    key = (id(stackup), stackup.thickness_mm, layer, round(zdiff, 2), round(min_w, 4), round(min_gap, 4),
+           coplanar_gap, max_w)
+    if key in _PAIR_CACHE:
+        return dict(_PAIR_CACHE[key])
+    lo, hi = min_w, max_w
+    z_lo, z_hi = _pair_zdiff(geom, lo, min_gap, coplanar_gap), _pair_zdiff(geom, hi, min_gap, coplanar_gap)
+    out: dict[str, Any] = {"layer": layer, "geometry": geom["kind"], "gap_mm": min_gap,
+                           "coplanar_gap_mm": coplanar_gap}
+    if z_lo < zdiff:  # even the narrowest track is below target: widen the gap instead
+        glo, ghi = min_gap, 5.0
+        if _pair_zdiff(geom, lo, ghi, coplanar_gap) < zdiff:
+            out.update(reachable=False, width_mm=lo, zdiff_ohm=round(z_lo, 1),
+                       why=f"{zdiff:g} ohm is above what {layer} reaches at {lo:g} mm")
+        else:
+            for _ in range(14):
+                g = (glo + ghi) / 2
+                if _pair_zdiff(geom, lo, g, coplanar_gap) < zdiff:
+                    glo = g
+                else:
+                    ghi = g
+            out.update(reachable=True, width_mm=round(lo, 3), gap_mm=round(ghi, 3),
+                       zdiff_ohm=round(_pair_zdiff(geom, lo, ghi, coplanar_gap), 1))
+    elif z_hi > zdiff:
+        out.update(reachable=False, width_mm=hi, zdiff_ohm=round(z_hi, 1),
+                   why=f"{zdiff:g} ohm needs tracks wider than {hi:g} mm on {layer}")
+    else:
+        for _ in range(14):
+            w = (lo + hi) / 2
+            if _pair_zdiff(geom, w, min_gap, coplanar_gap) > zdiff:
+                lo = w
+            else:
+                hi = w
+        w = round((lo + hi) / 2, 3)
+        out.update(reachable=True, width_mm=w, zdiff_ohm=round(_pair_zdiff(geom, w, min_gap, coplanar_gap), 1))
+    _PAIR_CACHE[key] = out
+    return dict(out)
+
+
+def diff_pair_rules(board) -> list[dict[str, Any]]:
+    """Width and gap for every pair declared with ``declare_diff_pair``, on the board's stackup.
+
+    * Electrically short at its standard's edge across the whole board (its diagonal as the
+      longest route): impedance is not critical; the pair gets the fab's minimum gap and the
+      default width, so it still routes coupled.
+    * Otherwise the field-solved width at the minimum gap. Wider than
+      ``PRACTICAL_PAIR_WIDTH_MM``: the size is kept, flagged impractical, and the report gives
+      what would bring it down (ground pour beside the pair, a 4-layer stackup).
+    """
+    cached = getattr(board, "_diff_pair_rules_cache", None)
+    if cached is not None:
+        return cached
+    import math
+
+    from openhac.compiler.si_check import LUMPED_FRACTION, STANDARDS
+    from openhac.compiler.stackup import board_stackup, default_stackup
+
+    try:
+        from openhac.compiler.fab_design_settings import resolve_fab_geometry_mm
+
+        fab = resolve_fab_geometry_mm(board)
+        min_w = float(fab.get("min_trace_width_mm") or 0.15)
+        min_gap = float(fab.get("min_trace_clearance_mm") or 0.15)
+    except Exception:
+        min_w, min_gap = 0.15, 0.15
+    st = board_stackup(board)
+    size = getattr(board, "size_mm", None) or (100.0, 100.0)
+    try:
+        diag = math.hypot(float(size[0]), float(size[1]))
+    except Exception:
+        diag = 141.0
+    out: list[dict[str, Any]] = []
+    for d in getattr(board, "_diff_pairs", None) or []:
+        if not isinstance(d, dict):
+            continue
+        p, n = d.get("pos") or d.get("a"), d.get("neg") or d.get("b")
+        zdiff = float(d.get("zdiff") or 90.0)
+        std = STANDARDS.get(str(d.get("standard") or "")) or {}
+        rec: dict[str, Any] = {"name": d.get("name"), "nets": [x for x in (p, n) if x], "zdiff_target_ohm": zdiff,
+                               "standard": d.get("standard"), "stackup": st.source,
+                               "length_match_mm": d.get("length_match_mm"), "notes": []}
+        edge = std.get("edge_s")
+        geom = st.geometry(st.copper[0])
+        eeff = (geom.get("er", 4.5) + 1) / 2
+        delay = diag * 1e-3 * math.sqrt(eeff) / 299_792_458.0
+        if edge and delay < edge * LUMPED_FRACTION:
+            rec.update(width_mm=max(min_w, 0.2), gap_mm=min_gap, critical=False)
+            rec["notes"].append(f"electrically short on this board for a {edge * 1e9:g} ns edge ({delay * 1e12:.0f} ps "
+                                f"across its diagonal): impedance not critical; routed coupled at the minimum gap")
+            out.append(rec)
+            continue
+        rec["critical"] = True
+        s = size_pair_on_stackup(st, st.copper[0], zdiff, min_w=min_w, min_gap=min_gap)
+        rec.update(width_mm=s.get("width_mm"), gap_mm=s.get("gap_mm"), zdiff_ohm=s.get("zdiff_ohm"),
+                   reachable=s.get("reachable"))
+        if not s.get("reachable"):
+            rec["notes"].append(s.get("why", "target not reachable"))
+        if not edge:
+            rec["notes"].append("no interface standard declared: sized as if impedance matters")
+        if s.get("reachable") and float(s["width_mm"]) > PRACTICAL_PAIR_WIDTH_MM or not s.get("reachable"):
+            alt = []
+            cp = size_pair_on_stackup(st, st.copper[0], zdiff, min_w=min_w, min_gap=min_gap, coplanar_gap=min_gap)
+            if cp.get("reachable"):
+                alt.append(f"ground pour {min_gap:g} mm beside the pair: {cp['width_mm']:g} mm tracks")
+            if len(st.copper) == 2:
+                f4 = size_pair_on_stackup(default_stackup(4), "F.Cu", zdiff, min_w=min_w, min_gap=min_gap)
+                if f4.get("reachable"):
+                    alt.append(f"4-layer stackup (0.2 mm to the plane): {f4['width_mm']:g} mm tracks")
+            rec["impractical"] = True
+            rec["notes"].append(f"needs {rec['width_mm']} mm tracks (practical limit {PRACTICAL_PAIR_WIDTH_MM:g} mm)"
+                                + (f"; alternatives: {'; '.join(alt)}" if alt else ""))
+        out.append(rec)
+    board._diff_pair_rules_cache = out
     return out

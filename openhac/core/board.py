@@ -969,7 +969,13 @@ class Board:
             "length_match_mm": float(length_match_mm),
             "standard": standard,
         }
+        if standard is not None:
+            from openhac.compiler.si_check import STANDARDS
+
+            if standard not in STANDARDS:
+                raise ValueError(f"declare_diff_pair: standard must be one of {sorted(STANDARDS)}, got {standard!r}")
         self._diff_pairs.append(rec)
+        self.__dict__.pop("_diff_pair_rules_cache", None)
         return rec
 
     def declare_controlled_impedance(self, *nets, z0: float = 50.0, geometry: str = "microstrip"):

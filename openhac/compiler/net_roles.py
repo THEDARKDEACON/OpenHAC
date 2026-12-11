@@ -118,3 +118,36 @@ def net_roles(cir, *, ground: set[str] | None = None, power: set[str] | None = N
                 pins.append(PinInfo(ref, pin.name or "", (pin.pin_type or "").lower(), comp.symbol or ""))
         out[net.name] = role_of(pins, is_ground=net.name in ground, is_power=net.name in power)
     return out
+
+
+def board_net_roles(board, cir=None) -> dict[str, str]:
+    """Roles of a board's nets: ground and supply from pin data (and declared rails), the rest
+    from ``net_roles``, then ``Board.declare_signal(role=...)`` overrides."""
+    from openhac.compiler.power_mesh import ground_nets_from_pins
+
+    if cir is None:
+        from openhac.compiler.elaborator import elaborate
+
+        cir = elaborate(board=board)
+    net_pins: dict[str, list[tuple[str, str]]] = {}
+    for net in cir.nets.values():
+        rows = []
+        for path in net.connected_pin_paths:
+            if "." not in path:
+                continue
+            r, n = path.rsplit(".", 1)
+            comp = cir.components.get(r)
+            pin = comp.pins.get(n) if comp is not None and not comp.virtual else None
+            if pin is not None:
+                rows.append((pin.pin_type or "", pin.name or ""))
+        net_pins[net.name] = rows
+    ground = ground_nets_from_pins(net_pins)
+    rails = {str(k): float(v) for k, v in (getattr(board, "declared_supply_voltages_v", None) or {}).items()}
+    ground |= {k for k, v in rails.items() if v == 0.0}
+    power = (set(rails) | {n for n, pins in net_pins.items() if any(t in ("power_in", "power_out") for t, _ in pins)}) \
+        - ground
+    roles = net_roles(cir, ground=ground, power=power)
+    for n, d in (getattr(board, "_signal_intents", None) or {}).items():
+        if d.get("role"):
+            roles[n] = d["role"]
+    return roles

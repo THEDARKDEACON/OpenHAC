@@ -970,6 +970,57 @@ def export_dsn_with_ipc_widths(
     return out
 
 
+def routing_run_record(backend_kind: str, backend_val, log_text: str, elapsed_s: float, meta: dict,
+                       ses_path: Path) -> dict:
+    """Whether a FreeRouting run is reproducible (L4-RTE-008).
+
+    FreeRouting 2.2.x seeds its own random sources (batch net order ``Random(0)``, maze search
+    from the rip-up cost, triangulation); the remaining variation is the multi-threaded optimizer
+    (off by default here), a plateau stop, and the wall-clock job timeout, which cuts at a point
+    that depends on machine speed. A run is reproducible when none of those applied."""
+    import hashlib
+    import re as _re
+
+    jar = str(backend_val) if backend_kind == "jar" else ""
+    m = _re.search(r"freerouting[-_]?(\d+\.\d+(?:\.\d+)?)", jar)
+    version = m.group(1) if m else None
+    timeout_hit = "completed with timeout" in (log_text or "")
+    optimizer = not _freerouting_disable_optimizer()
+    plateau = bool(meta.get("plateau"))
+    seeded = bool(version) and tuple(int(x) for x in version.split(".")[:2]) >= (2, 2)
+    reasons = []
+    if not seeded:
+        reasons.append(f"FreeRouting {version or 'build unknown'}: reproducibility measured on 2.2.x only")
+    if optimizer:
+        reasons.append("optimizer enabled (multi-threaded, unseeded shuffle)")
+    if plateau:
+        reasons.append("stopped on plateau (signal timing)")
+    if timeout_hit:
+        reasons.append("job timeout reached (depends on machine speed)")
+    wiring = ""
+    if ses_path.is_file():
+        t = ses_path.read_text(encoding="utf-8", errors="replace")
+        wiring = t[t.find("(network_out"):] if "(network_out" in t else ""
+    return {"schema": "openhac.routing_run.v1", "backend": backend_kind, "freerouting_version": version,
+            "max_threads": _freerouting_max_threads(), "optimizer_enabled": optimizer, "plateau_stop": plateau,
+            "job_timeout_hit": timeout_hit, "elapsed_s": round(float(elapsed_s), 1),
+            "reproducible": not reasons, "not_reproducible_because": reasons,
+            "wiring_sha1": hashlib.sha1(wiring.encode()).hexdigest() if wiring else None}
+
+
+def _write_routing_run_record(pcb: Path, backend_kind, backend_val, log_text, elapsed_s, meta, ses_path) -> None:
+    import json
+
+    try:
+        rec = routing_run_record(backend_kind, backend_val, log_text, elapsed_s, meta, Path(ses_path))
+        (pcb.parent / f"{pcb.stem}.openhac-routing-run.json").write_text(json.dumps(rec, indent=2) + "\n",
+                                                                       encoding="utf-8")
+        if not rec["reproducible"]:
+            logger.warning("Routing not reproducible: %s", "; ".join(rec["not_reproducible_because"]))
+    except Exception as e:  # noqa: BLE001 - a record, never a reason to fail routing
+        logger.debug("routing run record skipped: %s", e)
+
+
 def run_freerouting(
     pcb_path: str,
     freerouting_jar_path: str | None = None,
@@ -1098,6 +1149,7 @@ def run_freerouting(
             )
         else:
             logger.info("FreeRouting process finished in %.1fs (exit 0).", dt)
+        _write_routing_run_record(pcb, backend_kind, backend_val, out + err, dt, meta or {}, ses_path)
 
     # --- 9.4: Verify SES and import ---
     if not ses_path.exists():

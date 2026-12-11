@@ -58,3 +58,45 @@ def test_declared_stackup_drives_impedance():
                         ("In2.Cu", 0.0175), ("prepreg", 0.09, 3.9), ("B.Cu", 0.035)], source="fab sheet")
     sub = _substrate_from_board(b4)
     assert sub.h_mm == pytest.approx(0.09) and sub.er == pytest.approx(3.9)
+
+
+def _pair_board(layers, size, **kw):
+    from openhac.core import Board
+
+    b = Board(size_mm=size, layers=layers)
+    b.declare_diff_pair("P", "N", name="X", **kw)
+    return b
+
+
+def test_a_slow_pair_on_a_small_board_is_not_sized_for_impedance():
+    from openhac.compiler.impedance import diff_pair_rules
+
+    r = diff_pair_rules(_pair_board(2, (40, 30), zdiff=90.0, standard="usb2-fs"))[0]
+    assert r["critical"] is False and "not critical" in r["notes"][0]
+
+
+def test_a_fast_pair_is_sized_by_the_field_solver_for_its_stackup():
+    from openhac.compiler.field2d import microstrip, solve
+    from openhac.compiler.impedance import diff_pair_rules
+
+    r2 = diff_pair_rules(_pair_board(2, (120, 90), zdiff=100.0, standard="100base-tx"))[0]
+    assert r2["critical"] and r2["reachable"] and r2["zdiff_ohm"] == pytest.approx(100, abs=1.5)
+    # independent check of the chosen size
+    z = solve(microstrip(r2["width_mm"], 1.51, 0.035, 4.5, gap=r2["gap_mm"], n=2)).z_diff()
+    assert z == pytest.approx(100, rel=0.03)
+    r4 = diff_pair_rules(_pair_board(4, (120, 90), zdiff=100.0, standard="100base-tx"))[0]
+    # 0.2 mm to the plane instead of 1.51 mm: narrower for the same impedance
+    assert r4["width_mm"] < r2["width_mm"] - 0.1 and r4["zdiff_ohm"] == pytest.approx(100, abs=1.5)
+
+
+def test_an_impractical_target_is_flagged_with_alternatives():
+    from openhac.compiler.impedance import diff_pair_rules
+
+    r = diff_pair_rules(_pair_board(2, (120, 90), zdiff=50.0, standard="usb2-hs"))[0]
+    assert r.get("impractical")
+    assert "4-layer" in r["notes"][-1] and "ground pour" in r["notes"][-1]
+
+
+def test_unknown_standard_is_refused():
+    with pytest.raises(ValueError):
+        _pair_board(2, (40, 30), standard="usb3")

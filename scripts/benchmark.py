@@ -142,6 +142,12 @@ def _run_board(board: dict, out_root: Path, *, timeout: int) -> dict:
     if not _not_run(res, "constraints", (), done):
         states = [c.get("state") for c in (json.loads(checks.read_text()).get("checks") or [])] if checks.is_file() else []
         res["constraints_state"] = (STATES[min(STATES.index(s) for s in states)] if states else "pass")
+    run_rec = out / f"{name}.openhac-routing-run.json"
+    if run_rec.is_file():
+        rr = json.loads(run_rec.read_text())
+        res["routing_reproducible"] = rr.get("reproducible")
+        if rr.get("not_reproducible_because"):
+            res["routing_reproducible_reason"] = "; ".join(rr["not_reproducible_because"])
     res.update(_run_spice(board, out / "spice", env, timeout=timeout))
     if pcb.is_file():
         res.update(_run_fab(pcb, out / "fab", res))
