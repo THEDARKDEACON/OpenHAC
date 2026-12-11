@@ -869,6 +869,27 @@ def cmd_power_check(args):
     sys.exit(1 if rep.get("state") == "fail" else 0)
 
 
+def cmd_si_check(args):
+    """Signal integrity and interference pre-compliance of a routed board."""
+    import json
+
+    from openhac.core.base import Component
+
+    Component.allow_risky_part_lookups = bool(getattr(args, "allow_risky_parts", False))
+    _apply_board_sidecars(args.script, args)
+    user_module = _load_user_script(args.script)
+    board = _find_board_instance(user_module)
+    if board is None:
+        logger.error("No Board instance found. Assign your design to `board` for `openhac si-check`.")
+        sys.exit(2)
+    name = args.name or _default_project_name(args.script)
+    rep = board.signal_integrity(args.pcb, project_name=name, output_dir=args.output_dir)
+    print(json.dumps({"state": rep.get("state"), "pairs": rep.get("pairs"),
+                      "crosstalk_failures": [r for r in rep.get("crosstalk", []) if r["state"] == "fail"][:10],
+                      "warnings": rep.get("warnings")}, indent=2))
+    sys.exit(1 if rep.get("state") == "fail" else 0)
+
+
 def cmd_simulate(args):
     """Generate SPICE netlist from a hardware description."""
     import json
@@ -2026,6 +2047,15 @@ def main(argv=None):
                       help="Surface heat-transfer coefficient, W/m^2K, each face (default 10: still air)")
     p_pi.add_argument("--allow-risky-parts", action="store_true", help="Allow low-confidence live/JIT part mapping")
     p_pi.set_defaults(func=cmd_power_check)
+
+    p_si = subparsers.add_parser("si-check", help="Signal integrity and interference pre-compliance of a routed board")
+    p_si.add_argument("script", help="Path to the hardware description .py file")
+    _add_board_sidecar_flag(p_si)
+    p_si.add_argument("--pcb", required=True, help="Routed .kicad_pcb to check")
+    p_si.add_argument("--name", default=None, help="Project name (default: script stem)")
+    p_si.add_argument("-o", "--output-dir", default=None, metavar="DIR", help="Report directory (default: next to --pcb)")
+    p_si.add_argument("--allow-risky-parts", action="store_true", help="Allow low-confidence live/JIT part mapping")
+    p_si.set_defaults(func=cmd_si_check)
 
     p_sim = subparsers.add_parser("simulate", help="Generate SPICE netlist")
     p_sim.add_argument("script", help="Path to the hardware description .py file")

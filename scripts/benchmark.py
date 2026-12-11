@@ -45,7 +45,8 @@ _LOWER_BETTER = ("drc_errors", "unconnected", "erc_errors", "sch_defects")
 # Result states (L4 spec 1.3). A metric from a phase that crashed, was skipped or timed out
 # is ``not_run``: never 0 errors and never a pass.
 STATES = ("not_run", "fail", "incomplete", "pass")  # worst .. best
-_STATE_KEYS = ("routing_state", "erc_state", "schematic_state", "spice_state", "constraints_state", "pi_state")
+_STATE_KEYS = ("routing_state", "erc_state", "schematic_state", "spice_state", "constraints_state", "pi_state",
+               "si_state")
 
 # Which compile phase produces each group of metrics.
 _NEEDS = {
@@ -145,6 +146,37 @@ def _run_board(board: dict, out_root: Path, *, timeout: int) -> dict:
     if pcb.is_file():
         res.update(_run_fab(pcb, out / "fab", res))
         res.update(_run_power(board, pcb, out / "power", env, timeout=timeout))
+        res.update(_run_si(board, pcb, out / "si", env, timeout=timeout))
+    return res
+
+
+def _run_si(board: dict, pcb: Path, out: Path, env: dict, *, timeout: int) -> dict:
+    """Signal integrity and interference pre-compliance on the routed copper."""
+    cmd = [sys.executable, "-m", "openhac", "si-check", str(_REPO / board["script"]), "--name", board["name"],
+           "--pcb", str(pcb), "-o", str(out), *board.get("args", [])]
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(cmd, cwd=str(_REPO), env=env, capture_output=True, text=True, timeout=timeout)
+        log = (r.stdout or "") + (r.stderr or "")
+    except subprocess.TimeoutExpired:
+        log = "timeout"
+    (out / "si-check.log").write_text(log)
+    rep_path = out / f"{board['name']}.openhac-signal-integrity.json"
+    if not rep_path.is_file():
+        return {"si_state": "not_run", "si_reason": "no report written" if log != "timeout" else "timeout"}
+    rep = json.loads(rep_path.read_text())
+    res: dict = {"si_state": rep.get("state", "not_run")}
+    res["si_pairs"] = {p["name"]: {k: p.get(k) for k in ("zdiff_avg_ohm", "coupled_pct", "skew_mm", "state")}
+                       for p in rep.get("pairs", [])}
+    res["si_crosstalk_fail"] = sum(1 for x in rep.get("crosstalk", []) if x["state"] == "fail")
+    res["si_return_fail"] = sum(1 for x in rep.get("return_path", {}).values() if x["state"] == "fail")
+    reasons = [f"{p['name']}: {n}" for p in rep.get("pairs", []) if p["state"] != "pass" for n in p["notes"]]
+    reasons += [f"{x['aggressor']}->{x['victim']} {max(x['next_mv'], x['fext_mv'])} mV > {x['budget_mv']} mV"
+                for x in rep.get("crosstalk", []) if x["state"] == "fail"]
+    reasons += [f"{n}: {'; '.join(x['notes'])}" for n, x in rep.get("return_path", {}).items() if x["state"] == "fail"]
+    if reasons:
+        res["si_reason"] = "; ".join(reasons[:12])
+    res["si_warnings"] = rep.get("warnings", [])
     return res
 
 
@@ -279,8 +311,8 @@ def _regressions(cur: dict, base: dict) -> list[str]:
 
 def _markdown(results: list[dict]) -> str:
     cols = ["name", "class", "compile_ok", "placed", "parts", "routing_state", "unconnected", "drc_errors", "vias",
-            "board_area_mm2", "erc_state", "sch_defects", "constraints_state", "spice_state", "pi_state", "fab_summary",
-            "asm_summary", "seconds"]
+            "board_area_mm2", "erc_state", "sch_defects", "constraints_state", "spice_state", "pi_state", "si_state",
+            "fab_summary", "asm_summary", "seconds"]
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in results:
         lines.append("| " + " | ".join(str(r.get(c, "")) for c in cols) + " |")

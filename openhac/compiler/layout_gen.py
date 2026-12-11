@@ -763,7 +763,7 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
             logger.debug("ABC-002 post-save zone fill: %s", e)
         try:
             from openhac.compiler.pcb_postprocess import inject_kicad_stackup
-            inject_kicad_stackup(output_pcb_path, board.layers)
+            inject_kicad_stackup(output_pcb_path, board.layers, board)
         except Exception as e:
             logger.warning("Failed to inject physical stackup (PCB-003): %s", e)
             

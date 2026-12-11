@@ -598,6 +598,13 @@ def parse_ohms(value: str) -> float | None:
     m = re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)\s*(meg|r|k|m|u)?", v)
     if m:
         return float(m.group(1)) * _SI[m.group(2) or ""]
+    # A catalog name or description ("R_USB_DP_22R", "Resistor 22 0805"): the same reading
+    # the SPICE deck uses.
+    from openhac.compiler.spice_gen import extract_passive_spice_value
+
+    tok = extract_passive_spice_value(str(value or ""), kind="R")
+    if tok and tok.lower() != v:
+        return parse_ohms(tok)
     return None
 
 

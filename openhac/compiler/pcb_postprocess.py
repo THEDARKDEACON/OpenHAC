@@ -1322,44 +1322,35 @@ def enable_copper_layers(pcb, pcbnew_mod, n_layers: int) -> int:
     return n
 
 
-def inject_kicad_stackup(pcb_path: str, layers: int) -> None:
-    """Inject a physical layer stackup into the generated KiCad PCB."""
+def inject_kicad_stackup(pcb_path: str, layers: int, board=None) -> None:
+    """Write the board's stackup (``openhac.compiler.stackup``: declared, else the stated
+    default for the layer count) into the PCB, for every layer count, and make the board
+    thickness agree with it. An existing stackup block is left alone."""
+    from openhac.compiler.stackup import board_stackup, default_stackup
+
     try:
-        layers = int(layers)
+        n = int(layers)
     except Exception:
-        return
-    if layers <= 2:
         return
     try:
         with open(pcb_path, "r", encoding="utf-8") as f:
             content = f.read()
     except Exception:
         return
-
-    # If it already has a stackup, do nothing
-    if "(stackup" in content:
+    if "(stackup" in content or "(setup" not in content:
         return
-
-    copper_layers = ["F.Cu"]
-    for i in range(1, layers - 1):
-        copper_layers.append(f"In{i}.Cu")
-    copper_layers.append("B.Cu")
-
-    stackup_lines = ["    (stackup"]
-    for i, layer in enumerate(copper_layers):
-        stackup_lines.append(f'      (layer "{layer}" (type "copper") (thickness 0.035))')
-        if i < len(copper_layers) - 1:
-            stackup_lines.append(f'      (layer "dielectric {i+1}" (type "core") (thickness 0.2) (material "FR4") (epsilon_r 4.5) (loss_tangent 0.02))')
-    stackup_lines.append("    )")
-
-    stackup_block = "\n".join(stackup_lines)
-    
-    if "(setup" in content:
-        content = content.replace("(setup", "(setup\n" + stackup_block, 1)
-        try:
-            with open(pcb_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            logger.info("Successfully injected %d-layer physical stackup definition.", layers)
-        except Exception as e:
-            logger.debug("pcb_postprocess optional path failed: %s", e)
+    st = board_stackup(board) if board is not None else default_stackup(n)
+    if len(st.copper) != max(2, n):
+        logger.warning("PCB-003: declared stackup has %d copper layers, the board %d; using the default",
+                       len(st.copper), n)
+        st = default_stackup(n)
+    content = content.replace("(setup", "(setup\n" + st.to_kicad(), 1)
+    content = re.sub(r"(\(general\s*\(thickness )[\d.]+", lambda mm: f"{mm.group(1)}{st.thickness_mm:.4g}", content,
+                     count=1)
+    try:
+        with open(pcb_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        logger.info("PCB-003: wrote the %d-layer stackup (%s).", len(st.copper), st.source)
+    except Exception as e:
+        logger.debug("pcb_postprocess optional path failed: %s", e)
 

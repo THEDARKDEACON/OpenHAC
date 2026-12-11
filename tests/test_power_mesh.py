@@ -503,3 +503,11 @@ def test_ground_nets_come_from_pin_names_not_net_names():
         "VNEG": [("power_in", "V-")],  # a negative rail alone is not a ground
     }
     assert ground_nets_from_pins(nets) == {"RTN_Z", "AGND", "USB_RTN", "AMP_NEG"}
+
+
+def test_resistance_read_from_catalog_names_like_the_spice_deck():
+    from openhac.compiler.power_mesh import parse_ohms
+
+    assert parse_ohms("R_USB_DP_22R") == 22.0
+    assert series_kind("Device:R", "R_SHUNT_0R01", "") == "shunt"
+    assert series_kind("Device:R", "R_PULLUP_10K", "") == ""

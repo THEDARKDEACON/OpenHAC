@@ -201,14 +201,22 @@ def diff_microstrip_zdiff(w_mm: float, gap_mm: float, sub: Substrate) -> float:
 # --------------------------------------------------------------------------------------
 
 
-def _substrate_from_board(board) -> Substrate:
-    stack = getattr(board, "stackup", None) or getattr(board, "_stackup", None) or {}
-    if isinstance(stack, dict):
+def _substrate_from_board(board, layer: str = "F.Cu") -> Substrate:
+    """Outer-layer microstrip substrate from the board's stackup (``openhac.compiler.stackup``:
+    declared, else the stated default for its layer count). A legacy ``board.stackup`` dict
+    with ``er`` / ``h_mm`` / ``t_mm`` still wins when present."""
+    stack = getattr(board, "stackup", None)
+    if isinstance(stack, dict) and stack:
         er = float(stack.get("er") or stack.get("dk") or 4.4)
         h = float(stack.get("h_mm") or stack.get("dielectric_mm") or 0.2)
         t = float(stack.get("t_mm") or stack.get("copper_mm") or 0.035)
         return Substrate(er=er, h_mm=h, t_mm=t)
-    return Substrate()
+    from openhac.compiler.stackup import board_stackup
+
+    g = board_stackup(board).geometry(layer)
+    if g["kind"] != "microstrip":
+        return Substrate()
+    return Substrate(er=float(g["er"]), h_mm=float(g["h_mm"]), t_mm=float(g["t_mm"]))
 
 
 def solve_microstrip_width_mm(z0: float, substrate: Substrate | None = None) -> float:

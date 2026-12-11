@@ -514,6 +514,25 @@ class Board:
         self._explicit_power_net_ids.add(id(net))
         return net
 
+    def declare_stackup(self, layers: list[tuple], *, source: str = "declared on the board"):
+        """The board's layer stackup, top to bottom, as the fab will build it:
+        ``("F.Cu", 0.035)`` for copper, ``("prepreg", 0.2, 4.4)`` or ``("core", 1.065, 4.6, 0.02)``
+        for dielectric (thickness mm, eps_r, optional loss tangent). Used for the board file,
+        impedance and the signal-integrity check."""
+        from openhac.compiler.stackup import StackLayer, Stackup
+
+        out, k = [], 0
+        for row in layers:
+            name = str(row[0])
+            if name.endswith(".Cu"):
+                out.append(StackLayer(name, "copper", float(row[1])))
+            else:
+                k += 1
+                out.append(StackLayer(f"dielectric {k}", "dielectric", float(row[1]), float(row[2]),
+                                      float(row[3]) if len(row) > 3 else 0.02, name))
+        self._stackup = Stackup(out, source=source)
+        return self._stackup
+
     def declare_rail_conversion(
         self,
         input_rail: str,
@@ -732,6 +751,154 @@ class Board:
         logger.info("Power integrity (%s): %s", project_name, rep.get("state"))
         return rep
 
+    def signal_integrity(
+        self,
+        pcb_path: str | os.PathLike[str],
+        *,
+        project_name: str = "signal_integrity",
+        output_dir: str | os.PathLike[str] | None = None,
+    ) -> dict:
+        """Signal integrity and interference pre-compliance of the routed board *pcb_path*
+        (``openhac.compiler.si_check``). Writes ``<project>.openhac-signal-integrity.json`` /
+        ``.md`` and returns the report."""
+        import json
+
+        from openhac.compiler.board_thermal import board_outline
+        from openhac.compiler.elaborator import elaborate
+        from openhac.compiler.net_roles import net_roles
+        from openhac.compiler.power_mesh import extract_copper, ground_nets_from_pins
+        from openhac.compiler.si_check import SiInputs, analyze_si, report_markdown
+        from openhac.compiler.spice_nodes import ground_alias_set
+        from openhac.compiler.stackup import board_stackup, parse_kicad_stackup
+
+        from openhac.compiler.compile_pipeline import groom_board_metadata
+        from openhac.compiler.rule_check import ensure_power_flags
+
+        out = Path(output_dir) if output_dir is not None else Path(pcb_path).parent
+        out.mkdir(parents=True, exist_ok=True)
+        # The designators compile gave the board (groom, then power flags): the IR's U1 is the PCB's U1.
+        groom_board_metadata(self)
+        ensure_power_flags(self)
+        cir = elaborate(board=self)
+        net_pins = {net.name: [(pn.pin_type or "", pn.name or "") for r, n in
+                               (path.rsplit(".", 1) for path in net.connected_pin_paths if "." in path)
+                               if r in cir.components and not cir.components[r].virtual
+                               and (pn := cir.components[r].pins.get(n)) is not None]
+                    for net in cir.nets.values()}
+        cu = extract_copper(Path(pcb_path))
+        ground = ground_nets_from_pins(net_pins) or {p.net for p in cu.pads if p.net.upper() in ground_alias_set()}
+        rails = dict(getattr(self, "_spice_rails", None) or {})
+        for k, v in (getattr(self, "declared_supply_voltages_v", None) or {}).items():
+            rails.setdefault(str(k), float(v))
+        for rec in getattr(self, "_power_rail_intents", None) or []:
+            rails.setdefault(str(rec.get("net")), rails.get(str(rec.get("net")), 0.0))
+        ground |= {k for k, v in rails.items() if v == 0.0 and k in {p.net for p in cu.pads}}
+        # Supply nets: declared rails, plus any net with a power pin on it (pin data, not names).
+        power = (set(rails) | {n for n, pins in net_pins.items()
+                               if any(t in ("power_in", "power_out") for t, _ in pins)}) - ground
+        roles = net_roles(cir, ground=ground, power=power)
+        pin_net = {path: net.name for net in cir.nets.values() for path in net.connected_pin_paths}
+        # Logic swing of a net: the highest rail (<= 5.5 V) feeding a part that has a pin on it.
+        supply_of: dict[str, float] = {}
+        for ref, comp in cir.components.items():
+            vs = [rails[pn_net] for pn in comp.pins.values()
+                  if (pn.pin_type or "") in ("power_in", "power") and (pn_net := pin_net.get(f"{ref}.{pn.number}"))
+                  and pn_net in rails and 0 < rails[pn_net] <= 5.5]
+            if vs:
+                supply_of[ref] = max(vs)
+        swing: dict[str, float] = {}
+        for net in cir.nets.values():
+            vs = [supply_of[r] for r, _n in (p.rsplit(".", 1) for p in net.connected_pin_paths if "." in p)
+                  if r in supply_of]
+            if vs:
+                swing[net.name] = max(vs)
+        edge_s: dict[str, float] = {}
+        for n, d in (getattr(self, "_signal_intents", None) or {}).items():
+            if d.get("role"):
+                roles[n] = d["role"]
+            if d.get("edge_ns"):
+                edge_s[n] = float(d["edge_ns"]) * 1e-9
+            if d.get("swing_v"):
+                swing[n] = float(d["swing_v"])
+        connectors = {r for r, c in cir.components.items() if (c.symbol or "").lower().startswith("connector")}
+        protection: dict[str, str] = {}
+        for r, c in cir.components.items():
+            sym = (c.symbol or "").lower()
+            nets = [pin_net.get(f"{r}.{n}") for n in c.pins]
+            if any(k in sym for k in ("tvs", "esd", "varistor", "zener", "protection")):
+                protection[r] = "tvs/esd"
+            elif sym.split(":")[-1].startswith("r") and sym.startswith("device:") and len(c.pins) == 2 and \
+                    not any(n in power or n in ground for n in nets if n):
+                protection[r] = "series resistor"
+            elif sym.split(":")[-1].startswith("c") and sym.startswith("device:") and len(c.pins) == 2 and \
+                    any(n in ground for n in nets if n) and not any(n in power for n in nets if n):
+                protection[r] = "capacitor to ground"
+        # Driver of each net, from pin types: an output pin; else, on a bidirectional bus, the
+        # part with the most pins (the controller). Series resistors in signal paths: two-pin
+        # resistors of 100 ohm or less with neither end on a supply.
+        from openhac.compiler.power_mesh import parse_ohms
+
+        drivers: dict[str, tuple[str, str]] = {}
+        for net in cir.nets.values():
+            outs, bidir = [], []
+            for path in net.connected_pin_paths:
+                if "." not in path:
+                    continue
+                r, num = path.rsplit(".", 1)
+                part_ir = cir.components.get(r)
+                if part_ir is None or part_ir.virtual or r in connectors:
+                    continue
+                pn = part_ir.pins.get(num)
+                t = (pn.pin_type or "").lower() if pn is not None else ""
+                if t in ("output", "tri_state"):
+                    outs.append((r, num))
+                elif t == "bidirectional":
+                    bidir.append((len(part_ir.pins), r, num))
+            if len(outs) == 1:
+                drivers[net.name] = outs[0]
+            elif not outs and bidir:
+                _, r, num = max(bidir)
+                drivers[net.name] = (r, num)
+        series_r: dict[str, float] = {}
+        for r, c in cir.components.items():
+            sym = (c.symbol or "").lower()
+            if not (sym.startswith("device:r") and len(c.pins) == 2):
+                continue
+            ohms = parse_ohms(c.value or "") or parse_ohms(str((c.attributes or {}).get("Description") or ""))
+            nets = [pin_net.get(f"{r}.{n}") for n in c.pins]
+            if ohms is not None and ohms <= 100.0 and not any(n in power or n in ground for n in nets if n):
+                series_r[r] = ohms
+        text = Path(pcb_path).read_text(encoding="utf-8", errors="replace")
+        st = getattr(self, "_stackup", None) or parse_kicad_stackup(text) or board_stackup(self)
+        pairs = [{"name": d.get("name"), "p": d.get("pos") or d.get("a"), "n": d.get("neg") or d.get("b"),
+                  "zdiff": d.get("zdiff"), "length_match_mm": d.get("length_match_mm"), "standard": d.get("standard")}
+                 for d in getattr(self, "_diff_pairs", None) or []]
+        inp = SiInputs(cu=cu, stackup=st, ground=ground, power=power, roles=roles, pairs=pairs, swing_v=swing, edge_s=edge_s,
+                       outline=board_outline(Path(pcb_path)), connectors=connectors, protection=protection,
+                       drivers=drivers, series_r=series_r)
+        rep = analyze_si(inp)
+        rep["pcb"] = str(pcb_path)
+        (out / f"{project_name}.openhac-signal-integrity.json").write_text(json.dumps(rep, indent=2) + "\n",
+                                                                           encoding="utf-8")
+        (out / f"{project_name}.openhac-signal-integrity.md").write_text(report_markdown(rep), encoding="utf-8")
+        logger.info("Signal integrity (%s): %s", project_name, rep.get("state"))
+        return rep
+
+    def declare_signal(self, net, *, role: str | None = None, edge_ns: float | None = None,
+                       swing_v: float | None = None):
+        """What a net carries, where the pins cannot say: *role* (``clock``, ``fast``, ``crystal``,
+        ``analog``, ``reset``, ``i2c``, ``digital``), the driver's 10-90 % *edge_ns* from its
+        datasheet, and the logic *swing_v*. Overrides what the signal-integrity check infers."""
+        from openhac.compiler.net_roles import DEFAULT_EDGE_S
+
+        name = str(getattr(net, "name", net)).strip()
+        if role is not None and role not in DEFAULT_EDGE_S:
+            raise ValueError(f"declare_signal: role must be one of {sorted(DEFAULT_EDGE_S)}, got {role!r}")
+        if not hasattr(self, "_signal_intents"):
+            self._signal_intents: dict[str, dict] = {}
+        self._signal_intents[name] = {"role": role, "edge_ns": edge_ns, "swing_v": swing_v}
+        return net
+
     def declare_net_route_role(self, net, role: str):
         """PRO-001: set route role for *net* (``autoroute_ok`` / ``manual`` / ``critical``).
 
@@ -785,8 +952,13 @@ class Board:
         zdiff: float = 90.0,
         length_match_mm: float = 0.1,
         name: str | None = None,
+        standard: str | None = None,
     ):
-        """SIG-011: declare a differential pair for impedance / length-match intent."""
+        """SIG-011: declare a differential pair for impedance / length-match intent.
+
+        *standard* names the interface (``usb2-fs``, ``usb2-hs``, ``100base-tx``, ``can``,
+        ``rs485``, ``lvds``): its edge time decides whether the routed pair is electrically long
+        enough for impedance to matter (``openhac.compiler.si_check.STANDARDS``)."""
         rec = {
             "name": name or f"{getattr(a, 'name', a)}_{getattr(b, 'name', b)}",
             "a": str(getattr(a, "name", a)),
@@ -795,6 +967,7 @@ class Board:
             "neg": str(getattr(b, "name", b)),
             "zdiff": float(zdiff),
             "length_match_mm": float(length_match_mm),
+            "standard": standard,
         }
         self._diff_pairs.append(rec)
         return rec
