@@ -399,7 +399,10 @@ def build_board() -> Board:
     board.set_net_current("USBVCC", 0.5, note="USB 2.0 limit, polyfuse 500 mA hold")
     board.set_net_current("3V3", 0.15, note="LP2985 limit")
 
-    board.declare_diff_pair(usb.dp, usb.dm, zdiff=90.0, length_match_mm=1.0, name="USB")
+    # ATmega16U2: USB 2.0 full speed.
+    board.declare_diff_pair(usb.dp, usb.dm, zdiff=90.0, length_match_mm=1.0, name="USB", standard="usb2-fs")
+    # Power comes in at the DC jack (the shield's VIN pin can also be fed, but that is not this design's input).
+    board.declare_power_entry(dc.jack, dc.x1)
 
     # UNO mechanics: power connectors on the left edge, shield headers on the top / bottom.
     board.constrain_edge(usb, "LEFT")

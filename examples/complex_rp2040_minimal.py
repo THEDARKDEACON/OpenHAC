@@ -289,7 +289,7 @@ def build_board() -> Board:
     board.set_net_current("VDD_1V1", 0.1, note="RP2040 core, both cores at full speed")
 
     # USB full speed: 90 ohm differential, short and matched.
-    board.declare_diff_pair(usb.dp, usb.dm, zdiff=90.0, length_match_mm=0.5, name="USB")
+    board.declare_diff_pair(usb.dp, usb.dm, zdiff=90.0, length_match_mm=0.5, name="USB", standard="usb2-fs")  # RP2040: FS
     board.route_differential_pair(usb.dp, usb.dm, target_impedance_ohms=90.0)
     board.declare_length_match_intent("usb_fs_dp_dm", usb.dp, usb.dm, tolerance_mm=0.5)
 
