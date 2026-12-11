@@ -519,7 +519,7 @@ class Board:
         input_rail: str,
         output_rail: str,
         *,
-        efficiency: float = 0.9,
+        efficiency: float | None = None,
     ) -> dict:
         """Declare a rail conversion (e.g. buck) for ERC power budgeting (PWR-002).
 
@@ -529,7 +529,9 @@ class Board:
         rec = {
             "input_rail": str(input_rail),
             "output_rail": str(output_rail),
-            "efficiency": float(efficiency),
+            # ERC budgeting keeps its 0.9 default; the power-integrity check only uses a declared value.
+            "efficiency": float(efficiency) if efficiency is not None else 0.9,
+            "efficiency_declared": efficiency is not None,
         }
         self._rail_conversions.append(rec)
         return rec
@@ -637,10 +639,20 @@ class Board:
         import json
 
         from openhac.compiler.pcb_physics import collect_net_currents_a
-        from openhac.compiler.power_mesh import PartInfo, analyze, extract_copper, report_markdown, skipped_parts
+        from openhac.compiler.elaborator import elaborate
+        from openhac.compiler.ir_erc import _refined_pin_type
+        from openhac.compiler.power_mesh import (
+            PartInfo,
+            analyze,
+            extract_copper,
+            ground_nets_from_pins,
+            report_markdown,
+            series_kind,
+            skipped_parts,
+        )
+        from openhac.compiler.spice_nodes import ground_alias_set
         from openhac.compiler.spice_gen import spice_circuit_parts
         from openhac.compiler.spice_generated import try_generate
-        from openhac.compiler.spice_nodes import ground_alias_set
 
         out = Path(output_dir) if output_dir is not None else Path(pcb_path).parent
         work = out / f"{project_name}.power-integrity"
@@ -648,23 +660,54 @@ class Board:
         self.simulate(project_name, output_dir=str(work), spice_analysis_lines=[".op"])
         cir_text = (work / f"{project_name}.cir").read_text(encoding="utf-8", errors="replace")
         skipped = skipped_parts(cir_text)
+        cir = elaborate(board=self)
+        ptype = {(ref, num): _refined_pin_type(pin) for ref, comp in cir.components.items() if not comp.virtual
+                 for num, pin in comp.pins.items()}
         parts: dict[str, PartInfo] = {}
         for part in spice_circuit_parts()[1]:
             ref = str(getattr(part, "refdes", None) or getattr(part, "ref", "") or "")
             if not ref:
                 continue
             gm, _why = try_generate(part)
-            parts[ref] = PartInfo(ref, gm, skipped.get(ref, ""))
+            comp = cir.components.get(ref)
+            fields = getattr(part, "fields", None) or {}
+            kind = series_kind(comp.symbol if comp else str(fields.get("kicad_symbol") or ""),
+                               comp.value if comp else str(getattr(part, "value", "") or ""),
+                               str(fields.get("category") or fields.get("Category") or ""))
+            parts[ref] = PartInfo(ref, gm, skipped.get(ref, ""), kind=kind,
+                                  power_out=tuple(n for (r, n), t in ptype.items() if r == ref and t == "power_out"),
+                                  power_in=tuple(n for (r, n), t in ptype.items() if r == ref and t == "power_in"))
         rails = dict(getattr(self, "_spice_rails", None) or {})
         for k, v in (getattr(self, "declared_supply_voltages_v", None) or {}).items():
             rails.setdefault(str(k), float(v))
         cu = extract_copper(Path(pcb_path))
-        gnames = ground_alias_set()
-        ground = {p.net for p in cu.pads if p.net.upper() in gnames}
+        net_pins = {net.name: [(pn.pin_type or "", pn.name or "") for r, n in
+                               (path.rsplit(".", 1) for path in net.connected_pin_paths if "." in path)
+                               if r in cir.components and not cir.components[r].virtual
+                               and (pn := cir.components[r].pins.get(n)) is not None]
+                    for net in cir.nets.values()}
+        ground = ground_nets_from_pins(net_pins)
+        ground_note = ""
+        if not ground:
+            ground = {p.net for p in cu.pads if p.net.upper() in ground_alias_set()}
+            if ground:
+                ground_note = (f"ground net {', '.join(sorted(ground))} taken from its name: no part pin on the "
+                               "board marks a ground")
+        ground |= {str(k) for k, v in rails.items() if float(v) == 0.0}
+        ground |= set(getattr(self, "_spice_ground_nets", None) or [])
+        board_nets = {p.net for p in cu.pads}
+        ground &= board_nets
+        rails = {k: v for k, v in rails.items() if k not in ground}
+        conv: dict[tuple[str, str], float | None] = {}
+        for rec in getattr(self, "_rail_conversions", None) or []:
+            conv[(str(rec["input_rail"]), str(rec["output_rail"]))] = (
+                float(rec["efficiency"]) if rec.get("efficiency_declared", True) else None)
         rep = analyze(cu, cir_text, rails=rails, ground_nets=ground, budgets=collect_net_currents_a(self),
                       parts=parts, work=work, entries=self._power_entry_refs(), pitch_mm=pitch_mm, temp_c=temp_c,
-                      via_plating_mm=via_plating_mm)
+                      via_plating_mm=via_plating_mm, conversions=conv)
         rep["pcb"] = str(pcb_path)
+        if ground_note:
+            rep.setdefault("assumptions", []).append(ground_note)
         if thermal and rep.get("power_w"):
             from openhac.compiler.board_thermal import (
                 ThermalParams,

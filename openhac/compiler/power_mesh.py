@@ -219,6 +219,27 @@ def _in_rect(p: Pt, r: Rect, grow: float = 0.0) -> bool:
     return r[0] - grow <= p[0] <= r[2] + grow and r[1] - grow <= p[1] <= r[3] + grow
 
 
+def cells_at(q: Pt, pitch: float) -> list[tuple[int, int]]:
+    """Every grid cell whose closed square contains *q*: one cell, or two / four when *q* lies on
+    a grid line, so the result does not depend on which side of the line the board was drawn."""
+    xs = {math.floor(q[0] / pitch)}
+    ys = {math.floor(q[1] / pitch)}
+    if math.isclose(q[0] / pitch, round(q[0] / pitch), abs_tol=1e-9):
+        xs = {round(q[0] / pitch) - 1, round(q[0] / pitch)}
+    if math.isclose(q[1] / pitch, round(q[1] / pitch), abs_tol=1e-9):
+        ys = {round(q[1] / pitch) - 1, round(q[1] / pitch)}
+    return sorted((x, y) for x in xs for y in ys)
+
+
+def cells_in_rect(r: Rect, pitch: float, grow: float = 0.0) -> list[tuple[int, int]]:
+    """Grid cells whose centre lies in the closed rectangle *r* grown by *grow* on every side."""
+    x0, y0, x1, y1 = r[0] - grow, r[1] - grow, r[2] + grow, r[3] + grow
+    eps = 1e-9
+    xs = range(math.ceil(x0 / pitch - 0.5 - eps), math.floor(x1 / pitch - 0.5 + eps) + 1)
+    ys = range(math.ceil(y0 / pitch - 0.5 - eps), math.floor(y1 / pitch - 0.5 + eps) + 1)
+    return [(ix, iy) for ix in xs for iy in ys]
+
+
 def raster_cells(fill: Fill, pitch: float, origin: Pt = (0.0, 0.0)) -> set[tuple[int, int]]:
     """Grid cells (ix, iy) whose centre lies inside *fill* (even-odd over outline and holes)."""
     rings = [fill.outline, *fill.holes]
@@ -314,24 +335,18 @@ def build_mesh(cu: Copper, net: str, *, pitch_mm: float = 0.25, temp_c: float = 
                     if nb in cells:
                         m.r(a, m.node(("z", lay, *nb)), r_sq)
 
-            def cell_of(q: Pt, cells: set[tuple[int, int]] = cells) -> tuple[int, int] | None:
-                c = (math.floor(q[0] / pitch_mm), math.floor(q[1] / pitch_mm))
-                return c if c in cells else None
-
             for q in pts_by_layer.get(lay, ()):
-                c = cell_of(q)
-                if c is not None:
-                    m.r(m.node(_key(lay, q)), m.node(("z", lay, *c)), R_CONTACT)
+                for c in cells_at(q, pitch_mm):
+                    if c in cells:
+                        m.r(m.node(_key(lay, q)), m.node(("z", lay, *c)), R_CONTACT)
             # A pad joins the cells touching it (solid connection or thermal-relief spoke ends).
             for p in pads:
                 if lay not in p.layers:
                     continue
                 n = m.node(("pad", p.ref, p.num, lay))
-                x0, y0, x1, y1 = p.bbox
-                for ix in range(math.floor((x0 - pitch_mm) / pitch_mm), math.floor((x1 + pitch_mm) / pitch_mm) + 1):
-                    for iy in range(math.floor((y0 - pitch_mm) / pitch_mm), math.floor((y1 + pitch_mm) / pitch_mm) + 1):
-                        if (ix, iy) in cells:
-                            m.r(n, m.node(("z", lay, ix, iy)), R_CONTACT)
+                for c in cells_in_rect(p.bbox, pitch_mm, grow=pitch_mm):
+                    if c in cells:
+                        m.r(n, m.node(("z", lay, *c)), R_CONTACT)
     return m
 
 
@@ -560,11 +575,80 @@ def device_ref(dev: str, refs: set[str]) -> str | None:
 
 @dataclass
 class PartInfo:
-    """What the deck knows about one board part."""
+    """What is known about one board part: its deck model and its pin types."""
 
     ref: str
     model: Any = None  # GeneratedModel, when the part has one
     skip_reason: str = ""  # "* skipped" reason in the deck, '' when the part is in it
+    kind: str = ""  # series_kind(): fuse / ferrite / inductor / shunt / diode, '' otherwise
+    power_out: tuple[str, ...] = ()  # pins whose electrical type is power output
+    power_in: tuple[str, ...] = ()  # pins whose electrical type is power input
+
+
+SERIES_KINDS = frozenset({"fuse", "ferrite", "inductor", "shunt", "diode"})
+_SI = {"": 1.0, "r": 1.0, "m": 1e-3, "k": 1e3, "meg": 1e6, "u": 1e-6}
+
+
+def parse_ohms(value: str) -> float | None:
+    """'0R05', '10m', '4k7', '0.1', '1 ohm' -> ohms (None when it is not a resistance)."""
+    v = str(value or "").strip().lower().replace("ohms", "").replace("ohm", "").replace("\u03c9", "").strip()
+    m = re.fullmatch(r"(\d*)(r|k|m|meg)(\d*)", v)
+    if m and (m.group(1) or m.group(3)):
+        return float(f"{m.group(1) or 0}.{m.group(3) or 0}") * _SI[m.group(2)]
+    m = re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)\s*(meg|r|k|m|u)?", v)
+    if m:
+        return float(m.group(1)) * _SI[m.group(2) or ""]
+    return None
+
+
+_GND_EXPLICIT = r"[A-Z]?GND\d*|VSS[A-Z]?\d*|GROUND"
+_GND_PIN_RE = re.compile(_GND_EXPLICIT + r"|COM|EP|PAD|VREFN|VEE|V-")
+
+
+def _pin_tokens(name: str) -> list[str]:
+    n = (name or "").upper().strip()
+    return [n] if n in ("V-", "VEE") else [t for t in re.split(r"[^A-Z0-9]+", n) if t]
+
+
+def ground_nets_from_pins(net_pins: dict[str, list[tuple[str, str]]]) -> set[str]:
+    """Nets that are grounds by the parts' own pins: every power-type pin on the net is named as
+    a ground or negative-supply pin in its datasheet (GND, UGND, VSS, V-, ...), and at least one
+    says ground outright. KiCad types IC ground pins ``power_in`` and connector ground pins
+    ``power_out``, so the type alone cannot tell.
+
+    *net_pins*: net -> [(electrical type, pin name)]. Net names are not used.
+    """
+    out = set()
+    for net, pins in net_pins.items():
+        power = [nm for t, nm in pins if t in ("power_in", "power", "power_out")]
+        if not power:
+            continue
+        named = [any(_GND_PIN_RE.fullmatch(tok) for tok in _pin_tokens(nm)) for nm in power]
+        explicit = [any(re.fullmatch(_GND_EXPLICIT, tok) for tok in _pin_tokens(nm)) for nm in power]
+        if all(named) and any(explicit):
+            out.add(net)
+    return out
+
+
+def series_kind(symbol: str, value: str = "", category: str = "") -> str:
+    """What a two-pin part is when it can sit in series in a power path, from its symbol and
+    category ('' when it cannot: a pull-up, an LED, a TVS)."""
+    s = f"{symbol} {category}".lower()
+    lib = (symbol or "").split(":")[-1].lower()
+    if any(k in s for k in ("led", "tvs", "zener", "esd", "varistor")):
+        return ""
+    if "fuse" in s:
+        return "fuse"
+    if "ferrite" in s or "bead" in s:
+        return "ferrite"
+    if "inductor" in s or re.fullmatch(r"l(_.*)?", lib):
+        return "inductor"
+    if "diode" in s or "schottky" in s or re.fullmatch(r"d(_.*)?", lib):
+        return "diode"
+    if "resistor" in s or re.fullmatch(r"r(_.*)?", lib):
+        ohms = parse_ohms(value)
+        return "shunt" if ohms is not None and ohms <= 1.0 else ""
+    return ""
 
 
 def skipped_parts(cir_text: str) -> dict[str, str]:
@@ -578,16 +662,115 @@ def _is_connector(reason: str) -> bool:
     return "connector" in reason.lower() or "mechanical" in reason.lower()
 
 
+def _resolve_by_series_groups(*, nets, unresolved, ground_nets, parts, nets_of_ref, pad_total, pads_on, conns_on,
+                              entry_src, upstream, rail_entry_conns, report) -> None:
+    """Entries of the rails no stronger rule resolved, from the series paths between nets.
+
+    Nets joined by two-pin series parts (fuse, ferrite, inductor, diode, resistor <= 1 ohm) form
+    groups. A source in a group is a net that already has an entry (declared, regulator, power
+    output) or one with exactly one connector. A group with exactly one source feeds the others
+    along its series tree from that source; a net reached by two paths, a net with more than one
+    connector, and every net of a group with competing sources stay ``incomplete``, naming the
+    candidates. A net with no series part behaves as a group of one.
+    """
+    edges: dict[str, list[tuple[str, str]]] = defaultdict(list)  # net -> [(part, other net)]
+    for ref, rnets in nets_of_ref.items():
+        kind = parts[ref].kind if ref in parts else ""
+        if kind in SERIES_KINDS and pad_total[ref] == 2 and len(rnets) == 2 and not (rnets & set(ground_nets)):
+            a, b = sorted(rnets)
+            edges[a].append((ref, b))
+            edges[b].append((ref, a))
+    todo = set(unresolved)
+    seen: set[str] = set()
+    for start in sorted(todo):
+        if start in seen:
+            continue
+        group, stack = [], [start]
+        seen.add(start)
+        while stack:
+            n = stack.pop()
+            group.append(n)
+            for _ref, o in edges.get(n, []):
+                if o not in seen:
+                    seen.add(o)
+                    stack.append(o)
+        strong = [n for n in group if n in entry_src]
+        weak = [n for n in group if n not in entry_src and len(conns_on(n)) == 1]
+        many = [n for n in group if n not in entry_src and len(conns_on(n)) > 1]
+        roots = strong + weak
+        if len(roots) == 1 and not many:
+            root = roots[0]
+            if root in weak:
+                c = conns_on(root)[0]
+                entry_src[root] = [(c, num) for num in pads_on[(c, root)]]
+                if root in report["nets"]:
+                    report["nets"][root]["entry"] = f"connector {c}"
+                rail_entry_conns.add(c)
+            # Feed the group outward from the root; a net reached twice is ambiguous.
+            reached = {root: 0}
+            frontier = [root]
+            via: dict[str, list[tuple[str, str]]] = defaultdict(list)
+            while frontier:
+                nxt = []
+                for n in frontier:
+                    for ref, o in edges.get(n, []):
+                        if o == root or reached.get(o, 1 << 30) < reached[n]:
+                            continue
+                        via[o].append((ref, n))
+                        if o not in reached:
+                            reached[o] = reached[n] + 1
+                            nxt.append(o)
+                frontier = nxt
+            for o, ways in via.items():
+                if o not in todo:
+                    continue
+                if len(ways) == 1:
+                    ref, up = ways[0]
+                    entry_src[o] = [(ref, num) for num in pads_on[(ref, o)]]
+                    upstream[o] = (up, ref, pads_on[(ref, up)][0])
+                    report["nets"][o]["entry"] = f"through {ref} ({parts[ref].kind}) from {up}"
+                    todo.discard(o)
+                else:
+                    report["nets"][o]["notes"].append(
+                        "fed by more than one series path (" + ", ".join(f"{r} from {u}" for r, u in ways) + ")")
+            todo.discard(root)
+        elif len(roots) > 1 or many:
+            cands = [f"{c} on {n}" for n in weak + many for c in conns_on(n)] + \
+                    [f"the entry of {n}" for n in strong]
+            for n in group:
+                if n in todo and n in report["nets"]:
+                    report["nets"][n]["notes"].append(
+                        "more than one possible source joined by series parts (" + "; ".join(cands) +
+                        "): declare the entry")
+    for n in sorted(todo):
+        rep = report["nets"][n]
+        rep["state"] = "incomplete"
+        conns = conns_on(n)
+        if not any("declare the entry" in x or "series path" in x for x in rep["notes"]):
+            rep["notes"].append("where current enters is unknown: " + (
+                f"connectors {', '.join(conns)} (declare the entry)" if conns
+                else "no connector or modelled regulator feeds it (declare_power_entry)"))
+    unresolved[:] = sorted(todo)
+
+
 def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: set[str],
             budgets: dict[str, float], parts: dict[str, PartInfo], work: Path,
             entries: dict[str, list[str]] | None = None, pitch_mm: float = 0.25, temp_c: float = 25.0,
-            via_plating_mm: float = 0.02) -> dict:
+            via_plating_mm: float = 0.02,
+            conversions: dict[tuple[str, str], float | None] | None = None) -> dict:
     """Voltage drop on every declared rail and ground net of a routed board.
 
     *rails*: declared rail -> nominal volts. *ground_nets*: board ground net names. *budgets*:
     declared net currents (A). *entries*: net -> board refs where current enters (overrides the
-    single-connector rule). Returns the report (JSON-ready); ``state`` is ``pass``, ``fail``
-    (a part's supply pins below its datasheet minimum) or ``incomplete``.
+    single-connector rule). *conversions*: (input rail, output rail) -> declared efficiency (None
+    when not declared), for parts without a model whose power-output pin feeds a rail. Returns
+    the report (JSON-ready); ``state`` is ``pass``, ``fail`` (a part's supply pins below its
+    datasheet minimum) or ``incomplete``.
+
+    Where current enters a rail, in order: a declared entry; a modelled regulator driving it; a
+    part's power-output pin; the one connector on it; a two-pin series part (fuse, ferrite,
+    inductor, diode, resistor of 1 ohm or less) from a rail whose entry is known. Anything else
+    is ``incomplete``: the check never guesses between candidates.
     """
     from openhac.compiler.ngspice_runner import op_did_not_converge, parse_ngspice_op_voltages, run_ngspice_headless
     from openhac.compiler.spice_nodes import ground_alias_set, spice_token
@@ -692,6 +875,16 @@ def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: 
 
     entry_src: dict[str, list[tuple[str, str]]] = {}
     upstream: dict[str, tuple[str, str, str]] = {}  # net -> (net above, part, its pad there)
+    up_eff: dict[str, float] = {}  # net -> efficiency of the converter feeding it (absent: linear / series)
+    conversions = dict(conversions or {})
+    sources: dict[str, list[tuple[str, str]]] = defaultdict(list)  # power-output pins of parts with no model
+    for ref, info in parts.items():
+        if getattr(info.model, "drives", None):
+            continue
+        for num in info.power_out:
+            n_out = net_of_pad.get((ref, num))
+            if n_out in nets and n_out not in ground_nets:
+                sources[n_out].append((ref, num))
     rail_entry_conns: set[str] = set()
     unresolved: list[str] = []
     for n in nets:
@@ -709,43 +902,35 @@ def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: 
                 for pin, _refpin, _lo, _hi, label in getattr(parts[ref].model, "ranges", None) or ():
                     if label == "input voltage" and (ref, pin) in net_of_pad:
                         upstream[n] = (net_of_pad[(ref, pin)], ref, pin)
-        elif len(conns_on(n)) == 1:
-            c = conns_on(n)[0]
-            entry_src[n] = [(c, num) for num in pads_on[(c, n)]]
-            rep["entry"] = f"connector {c}"
-            rail_entry_conns.add(c)
+        elif sources.get(n):
+            entry_src[n] = sources[n]
+            srefs = sorted({r for r, _ in sources[n]})
+            rep["entry"] = "power output of " + ", ".join(srefs)
+            for r in srefs:
+                if _is_connector(skipped.get(r, "")):
+                    rail_entry_conns.add(r)
+            if len(srefs) == 1:
+                r = srefs[0]
+                ins = sorted({net_of_pad[(r, num)] for num in parts[r].power_in if (r, num) in net_of_pad}
+                             - set(ground_nets) - {n})
+                if len(ins) == 1:
+                    pin_in = next(num for num in parts[r].power_in if net_of_pad.get((r, num)) == ins[0])
+                    upstream[n] = (ins[0], r, pin_in)
+                    eff = conversions.get((ins[0], n))
+                    if eff:
+                        up_eff[n] = float(eff)
+                    else:
+                        rep["notes"].append(f"{r} has no model and no declared conversion efficiency from {ins[0]}: "
+                                            f"its input current is taken equal to its output (linear regulator)")
+                elif len(ins) > 1:
+                    rep["notes"].append(f"{r} has power inputs on {', '.join(ins)}: its input current is not "
+                                        "carried upstream")
         else:
             unresolved.append(n)
-    # A rail fed through a two-pin series part (fuse, ferrite, sense resistor) from a net that
-    # has its own entry enters at that part.
-    changed = True
-    while changed and unresolved:
-        changed = False
-        for n in list(unresolved):
-            cands = []
-            for ref, rnets in nets_of_ref.items():
-                if pad_total[ref] == 2 and n in rnets and len(rnets) == 2:
-                    other = next(iter(rnets - {n}))
-                    if other in ground_nets:
-                        continue
-                    if other in entry_src or len(conns_on(other)) == 1:
-                        cands.append((ref, other))
-            if len(cands) == 1:
-                ref, other = cands[0]
-                entry_src[n] = [(ref, num) for num in pads_on[(ref, n)]]
-                upstream[n] = (other, ref, pads_on[(ref, other)][0])
-                report["nets"][n]["entry"] = f"through {ref} from {other}"
-                if other not in entry_src:
-                    rail_entry_conns.add(conns_on(other)[0])
-                unresolved.remove(n)
-                changed = True
-    for n in unresolved:
-        rep = report["nets"][n]
-        rep["state"] = "incomplete"
-        conns = conns_on(n)
-        rep["notes"].append("where current enters is unknown: " + (
-            f"connectors {', '.join(conns)} (declare the entry)" if conns
-            else "no connector or modelled regulator feeds it (declare_power_entry)"))
+    _resolve_by_series_groups(
+        nets=nets, unresolved=unresolved, ground_nets=ground_nets, parts=parts, nets_of_ref=nets_of_ref,
+        pad_total=pad_total, pads_on=pads_on, conns_on=conns_on, entry_src=entry_src, upstream=upstream,
+        rail_entry_conns=rail_entry_conns, report=report)
     for n in nets:
         if n not in ground_nets:
             continue
@@ -780,11 +965,20 @@ def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: 
         while n in upstream and n not in seen:
             seen.add(n)
             n2, ref, pad = upstream[n]
-            inj_pin[(n2, ref, pad)] += amps
-            if n in drivers and any(r == ref for r, _ in drivers[n]):
-                # A linear regulator passing this current dissipates (Vin - Vout) * I of it.
+            if n in up_eff:
+                # A converter: input power = output power / efficiency.
+                p_out = amps * volts_of(n)
+                amps_in = p_out / (up_eff[n] * volts_of(n2)) if volts_of(n2) > 0 else amps
+                power_w[ref] += p_out * (1.0 / up_eff[n] - 1.0)
+                power_basis[ref] = "declared budget through a declared conversion efficiency"
+            else:
+                # Linear regulator or series part: the same current, (Vin - Vout) * I dissipated.
+                amps_in = amps
                 power_w[ref] += amps * max(0.0, volts_of(n2) - volts_of(n))
-                power_basis[ref] = "SPICE + declared budget passed through"
+                power_basis[ref] = ("SPICE + declared budget passed through" if ref in parts and parts[ref].model
+                                    else "declared budget passed through")
+            inj_pin[(n2, ref, pad)] += amps_in
+            amps = amps_in
             n = n2
 
     def depth(n: str) -> int:
@@ -797,7 +991,13 @@ def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: 
 
     for n in sorted((x for x in nets if x not in ground_nets), key=lambda x: -depth(x)):
         rep = report["nets"][n]
-        unknown = sorted(r for r, why in skipped.items() if not _is_connector(why) and pads_on.get((r, n)))
+        # A pin that feeds this rail, or takes current from it to make another rail, is not a load:
+        # that current comes through push_up. Other pins of the same part on the rail are (an MCU
+        # whose internal regulator feeds its own core).
+        feed_pins = set(entry_src.get(n, [])) | {(ref, pad) for (n2, ref, pad) in upstream.values() if n2 == n}
+        load_pads = {r: [num for num in pads_on.get((r, n), []) if (r, num) not in feed_pins]
+                     for r, why in skipped.items() if not _is_connector(why)}
+        unknown = sorted(r for r, pl in load_pads.items() if pl)
         if not unknown:
             continue
         src_n = set(entry_src.get(n, []))
@@ -809,14 +1009,17 @@ def analyze(cu: Copper, cir_text: str, *, rails: dict[str, float], ground_nets: 
                                 "their draw is unknown and left out")
             continue
         rest = max(0.0, float(budget) - drawn)
+        if drawn > float(budget) * 1.0001:
+            rep["notes"].append(f"declared budget {budget:g} A is below the {drawn * 1000:.4g} mA the modelled parts "
+                                "draw: the budget is inconsistent with the design")
         each = rest / len(unknown)
         rep["notes"].append(f"no SPICE model for {', '.join(unknown)}: the declared budget {budget:g} A minus "
                             f"{drawn * 1000:.3g} mA drawn by modelled parts is split evenly ({each * 1000:.3g} mA each)")
         for r in unknown:
             power_w[r] += each * rail_v.get(n, 0.0)
             power_basis[r] = "declared budget (no SPICE model); all of it dissipated in the part"
-            for num in pads_on[(r, n)]:
-                inj_pin[(n, r, num)] += each / len(pads_on[(r, n)])
+            for num in load_pads[r]:
+                inj_pin[(n, r, num)] += each / len(load_pads[r])
             if gnd_net:
                 gpads = pads_on.get((r, gnd_net), [])
                 for num in gpads:

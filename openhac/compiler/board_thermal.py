@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from openhac.compiler.power_mesh import Copper, Fill, Mesh, raster_cells, solve_meshes
+from openhac.compiler.power_mesh import Copper, Fill, Mesh, cells_at, cells_in_rect, raster_cells, solve_meshes
 
 
 @dataclass
@@ -89,7 +89,9 @@ def copper_coverage(cu: Copper, cells: set[tuple[int, int]], pitch: float, sub: 
         for k in range(n):
             s = (k + 0.5) / n
             x, y = t.a[0] + s * (t.b[0] - t.a[0]), t.a[1] + s * (t.b[1] - t.a[1])
-            area[t.layer][cell(x, y)] += t.width * L / n
+            under = cells_at((x, y), pitch)  # split evenly when the centreline is on a grid line
+            for c in under:
+                area[t.layer][c] += t.width * L / n / len(under)
     for p in cu.pads:
         x0, y0, x1, y1 = p.bbox
         nx, ny = max(1, math.ceil((x1 - x0) / fine)), max(1, math.ceil((y1 - y0) / fine))
@@ -142,13 +144,14 @@ def solve_board_thermal(cu: Copper, outline: Fill, power_w: dict[str, float], wo
                 m.r(m.node((lay, ix, iy)), m.node((below, ix, iy)), 1.0 / g_fr4)
     # Via barrels: copper columns between the layers they join.
     for via in cu.vias:
-        vc = (math.floor(via.pos[0] / pitch), math.floor(via.pos[1] / pitch))
-        if vc not in cells:
+        vcs = [c for c in cells_at(via.pos, pitch) if c in cells]
+        if not vcs:
             continue
         r_in = via.drill / 2
-        a_b = math.pi * ((r_in + P.via_plating_mm) ** 2 - r_in ** 2) * 1e-6
-        for la, lb in zip(via.layers, via.layers[1:]):
-            m.r(m.node((la, *vc)), m.node((lb, *vc)), (t_gap * 1e-3) / (P.k_cu * a_b))
+        a_b = math.pi * ((r_in + P.via_plating_mm) ** 2 - r_in ** 2) * 1e-6 / len(vcs)  # shared by its cells
+        for vc in vcs:
+            for la, lb in zip(via.layers, via.layers[1:]):
+                m.r(m.node((la, *vc)), m.node((lb, *vc)), (t_gap * 1e-3) / (P.k_cu * a_b))
 
     # Heat enters under each part's pads, in proportion to pad area.
     pads_by_ref: dict[str, list] = defaultdict(list)
@@ -163,13 +166,17 @@ def solve_board_thermal(cu: Copper, outline: Fill, power_w: dict[str, float], wo
         tot = sum((p.bbox[2] - p.bbox[0]) * (p.bbox[3] - p.bbox[1]) for p in pads) or 1.0
         nodes = []
         for p in pads:
-            pc = (math.floor(p.pos[0] / pitch), math.floor(p.pos[1] / pitch))
-            if pc not in cells:
+            # The pad's heat enters the cells under it (cells at its centre when it is smaller than one).
+            pcs = [c for c in cells_in_rect(p.bbox, pitch) if c in cells] or \
+                [c for c in cells_at(p.pos, pitch) if c in cells]
+            if not pcs:
                 continue
             lay = p.layers[0] if len(p.layers) == 1 else layers[0]
-            n = m.node((lay, *pc))
-            inj[n] += w * (p.bbox[2] - p.bbox[0]) * (p.bbox[3] - p.bbox[1]) / tot
-            nodes.append(n)
+            share = w * (p.bbox[2] - p.bbox[0]) * (p.bbox[3] - p.bbox[1]) / tot / len(pcs)
+            for pc in pcs:
+                n = m.node((lay, *pc))
+                inj[n] += share
+                nodes.append(n)
         where[ref] = nodes
         res.total_w += w
     probe = [(0, i) for key, i in m.index.items() if key != "ambient"]

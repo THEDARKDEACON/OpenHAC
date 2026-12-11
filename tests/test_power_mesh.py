@@ -26,6 +26,7 @@ from openhac.compiler.power_mesh import (
     report_markdown,
     rho_cu,
     stackup_copper_mm,
+    series_kind,
     subckt_ports,
 )
 
@@ -348,3 +349,157 @@ def test_budget_current_through_a_regulator_reaches_its_input_and_heats_it(tmp_p
     assert rep["power_w"]["U1"] == pytest.approx(0.1 * (5.0 - 3.3), rel=1e-6)
     assert rep["power_w"]["U9"] == pytest.approx(0.1 * 3.3, rel=1e-6)
     assert "budget" in rep["power_basis"]["U9"] and "budget" in rep["power_basis"]["U1"]
+
+
+# --------------------------------------------------------------------------------------
+# Counter-cases: each entry rule next to a case where it must not fire.
+# --------------------------------------------------------------------------------------
+
+
+def _chain(pads, width=0.5):
+    """Copper joining every pad of each net in x order (one track layer)."""
+    by: dict[str, list] = {}
+    for p in pads:
+        by.setdefault(p.net, []).append(p)
+    tracks = []
+    for net, ps in by.items():
+        ps = sorted(ps, key=lambda p: (p.pos[0], p.pos[1]))
+        tracks += [Track(net, "F.Cu", a.pos, b.pos, width) for a, b in zip(ps, ps[1:]) if a.pos != b.pos]
+    return _two_layer(pads=list(pads), tracks=tracks)
+
+
+def _deck(*lines, skipped=()):
+    head = ["* t"] + [f"* skipped {r}: {why}" for r, why in skipped]
+    return "\n".join(head + list(lines) + [".op", ".end", ""])
+
+
+CONN = "connector/mechanical"
+CORE = "digital core (SIM-003; not analog SPICE)"
+
+
+def _regulator_board(header=True):
+    """VIN from J1 -> U5 (no model; pin 2 is a power output) -> V33 -> U9 (load); J3 is a header on V33."""
+    pads = [_pad("J1", "1", "VIN", 0, 0), _pad("J1", "2", "GND", 0, 10),
+            _pad("U5", "1", "VIN", 10, 0), _pad("U5", "2", "V33", 12, 0), _pad("U5", "3", "GND", 11, 10),
+            _pad("U9", "1", "V33", 30, 0), _pad("U9", "2", "GND", 30, 10)]
+    if header:
+        pads += [_pad("J3", "1", "V33", 40, 0), _pad("J3", "2", "GND", 40, 10)]
+    skipped = [("J1", CONN), ("U5", CORE), ("U9", CORE)] + ([("J3", CONN)] if header else [])
+    parts = {"U5": PartInfo("U5", None, CORE, power_out=("2",), power_in=("1",)), "U9": PartInfo("U9", None, CORE)}
+    return _chain(pads), _deck("V_VIN VIN 0 DC 5", "V_V33 V33 0 DC 3.3", skipped=skipped), parts
+
+
+@needs_ngspice
+def test_a_header_on_a_rail_is_not_its_entry_when_a_part_outputs_power_onto_it(tmp_path):
+    cu, deck, parts = _regulator_board()
+    rep = analyze(cu, deck, rails={"VIN": 5.0, "V33": 3.3}, ground_nets={"GND"}, budgets={"V33": 0.1},
+                  parts=parts, work=tmp_path)
+    assert rep["nets"]["V33"]["entry"] == "power output of U5"
+    assert rep["nets"]["VIN"]["entry"] == "connector J1"
+    assert rep["nets"]["VIN"]["current_a"] == pytest.approx(0.1, rel=1e-6)  # linear unless declared otherwise
+    assert any("no declared conversion efficiency" in n for n in rep["nets"]["V33"]["notes"])
+
+
+@needs_ngspice
+def test_declared_conversion_efficiency_sets_the_input_current(tmp_path):
+    cu, deck, parts = _regulator_board()
+    rep = analyze(cu, deck, rails={"VIN": 5.0, "V33": 3.3}, ground_nets={"GND"}, budgets={"V33": 0.1},
+                  parts=parts, work=tmp_path, conversions={("VIN", "V33"): 0.85})
+    assert rep["nets"]["VIN"]["current_a"] == pytest.approx(0.1 * 3.3 / (0.85 * 5.0), rel=1e-6)
+    assert rep["power_w"]["U5"] == pytest.approx(0.1 * 3.3 * (1 / 0.85 - 1), abs=1e-6)  # reported to 1 uW
+
+
+@needs_ngspice
+def test_without_pin_types_a_lone_header_is_still_taken_as_the_entry_only_with_no_source(tmp_path):
+    cu, deck, parts = _regulator_board()
+    parts["U5"] = PartInfo("U5", None, CORE)  # no pin-type data: nothing says U5 outputs power
+    rep = analyze(cu, deck, rails={"VIN": 5.0, "V33": 3.3}, ground_nets={"GND"}, budgets={"V33": 0.1},
+                  parts=parts, work=tmp_path)
+    assert rep["nets"]["V33"]["entry"] == "connector J3"  # the documented single-connector rule
+
+
+def _series_board(kind, value_ohms_part="FB1"):
+    pads = [_pad("J1", "1", "VBUS", 0, 0), _pad("J1", "2", "GND", 0, 10),
+            _pad(value_ohms_part, "1", "VBUS", 10, 0), _pad(value_ohms_part, "2", "VF", 12, 0),
+            _pad("R9", "1", "VF", 30, 0), _pad("R9", "2", "GND", 30, 10)]
+    deck = _deck("V_VBUS VBUS 0 DC 5", "R_SER VBUS VF 0.01", "R9 VF 0 50", skipped=[("J1", CONN)])
+    parts = {value_ohms_part: PartInfo(value_ohms_part, None, "", kind=kind), "R9": PartInfo("R9")}
+    return _chain(pads), deck, parts
+
+
+@needs_ngspice
+def test_a_ferrite_from_a_fed_rail_is_the_entry(tmp_path):
+    cu, deck, parts = _series_board("ferrite")
+    rep = analyze(cu, deck, rails={"VBUS": 5.0, "VF": 5.0}, ground_nets={"GND"}, budgets={}, parts=parts,
+                  work=tmp_path)
+    assert rep["nets"]["VF"]["entry"] == "through FB1 (ferrite) from VBUS"
+
+
+@needs_ngspice
+def test_a_pull_up_to_a_connector_pin_is_not_a_power_path(tmp_path):
+    """4k7 from V33 to SDA, SDA on a connector: before kinds, V33 was 'entered through R2 from SDA'."""
+    pads = [_pad("R2", "1", "V33", 10, 0), _pad("R2", "2", "SDA", 12, 0), _pad("J5", "1", "SDA", 20, 0),
+            _pad("J5", "2", "GND", 20, 10), _pad("R9", "1", "V33", 30, 0), _pad("R9", "2", "GND", 30, 10)]
+    deck = _deck("V_V33 V33 0 DC 3.3", "R2 V33 SDA 4.7k", "R9 V33 0 330", skipped=[("J5", CONN)])
+    parts = {"R2": PartInfo("R2", kind=series_kind("Device:R", "4k7")), "R9": PartInfo("R9")}
+    rep = analyze(_chain(pads), deck, rails={"V33": 3.3}, ground_nets={"GND"}, budgets={}, parts=parts,
+                  work=tmp_path)
+    assert rep["nets"]["V33"]["state"] == "incomplete" and "entry" not in rep["nets"]["V33"]
+    assert rep["state"] == "incomplete"
+
+
+@needs_ngspice
+def test_two_or_ing_diodes_are_ambiguous(tmp_path):
+    pads = [_pad("J1", "1", "VA", 0, 0), _pad("J1", "2", "GND", 0, 10), _pad("J2", "1", "VB", 0, 20),
+            _pad("J2", "2", "GND", 0, 30), _pad("D1", "1", "VA", 10, 0), _pad("D1", "2", "VOR", 12, 0),
+            _pad("D2", "1", "VB", 10, 20), _pad("D2", "2", "VOR", 12, 20), _pad("R9", "1", "VOR", 30, 5),
+            _pad("R9", "2", "GND", 30, 10)]
+    deck = _deck("V_VA VA 0 DC 5", "V_VB VB 0 DC 5", "V_VOR VOR 0 DC 4.7", "R9 VOR 0 100",
+                 skipped=[("J1", CONN), ("J2", CONN)])
+    parts = {"D1": PartInfo("D1", kind="diode"), "D2": PartInfo("D2", kind="diode"), "R9": PartInfo("R9")}
+    rep = analyze(_chain(pads), deck, rails={"VA": 5.0, "VB": 5.0, "VOR": 4.7}, ground_nets={"GND"}, budgets={},
+                  parts=parts, work=tmp_path)
+    assert rep["nets"]["VOR"]["state"] == "incomplete" and "entry" not in rep["nets"]["VOR"]
+
+
+@needs_ngspice
+def test_budget_below_modelled_draw_is_reported(tmp_path):
+    extra = (_pad("U9", "1", "VIN", 20, 2), _pad("U9", "2", "GND", 20, 7))
+    rep = _board(tmp_path, budget=0.01, extra_deck="* skipped U9: digital core (SIM-003; not analog SPICE)",
+                 extra_pads=extra)
+    assert any("budget is inconsistent" in n for n in rep["nets"]["VIN"]["notes"])
+
+
+@needs_ngspice
+def test_a_real_high_current_load_is_not_called_non_physical(tmp_path):
+    pads = [_pad("J1", "1", "VIN", 0, 0), _pad("J1", "2", "GND", 0, 10), _pad("R9", "1", "VIN", 30, 0),
+            _pad("R9", "2", "GND", 30, 10)]
+    deck = _deck("V_VIN VIN 0 DC 12", "R9 VIN 0 0.12", skipped=[("J1", CONN)])  # 100 A
+    rep = analyze(_chain(pads, width=20.0), deck, rails={"VIN": 12.0}, ground_nets={"GND"}, budgets={},
+                  parts={"R9": PartInfo("R9")}, work=tmp_path)
+    assert rep["state"] in ("pass", "fail") and "non-physical" not in rep.get("reason", "")
+    assert rep["nets"]["VIN"]["current_a"] == pytest.approx(100.0, rel=1e-6)
+
+
+@needs_ngspice
+def test_the_floating_node_shunt_does_not_change_the_currents(tmp_path):
+    base = _board(tmp_path / "a")
+    shunted = _board(tmp_path / "b", extra_deck="R8 NA NB 1k")  # an island with no DC path to 0
+    assert any("1 TOhm shunt" in a for a in shunted["assumptions"])
+    assert shunted["nets"]["VIN"]["current_a"] == pytest.approx(base["nets"]["VIN"]["current_a"], abs=1e-9)
+
+
+def test_ground_nets_come_from_pin_names_not_net_names():
+    from openhac.compiler.power_mesh import ground_nets_from_pins
+
+    nets = {
+        "RTN_Z": [("power_in", "GND"), ("power_in", "VSS"), ("passive", "2")],  # odd name, ground pins
+        "GND": [("power_in", "VDD"), ("passive", "1")],  # named GND but feeds a VDD pin: not a ground
+        "EP_ONLY": [("power_in", "EP")],  # an exposed pad alone says nothing
+        "AGND": [("power_in", "AGND"), ("power_in", "EP")],
+        "SIG": [("passive", "1"), ("input", "GND_SENSE")],  # no power pin
+        "USB_RTN": [("power_out", "GND"), ("power_in", "UGND")],  # KiCad: connector GND pins are power_out
+        "AMP_NEG": [("power_in", "V-"), ("power_in", "GND")],  # single-supply op-amp V- on ground
+        "VNEG": [("power_in", "V-")],  # a negative rail alone is not a ground
+    }
+    assert ground_nets_from_pins(nets) == {"RTN_Z", "AGND", "USB_RTN", "AMP_NEG"}
