@@ -221,6 +221,7 @@ class Board:
         self._length_match_groups: list[dict] = []
         #: Optional stackup / dielectric handoff paths for manifest (PCB-004 / SIG-001): ``{"path", "role"}``.
         self._stackup_references: list[dict] = []
+        self._power_entries: dict[str, list] = {}
         #: Optional analog/mixed-signal merge handoff for manifest (SIG-006): ``{"net_a", "net_b", "via"}``.
         self._net_merge_hints: list[dict] = []
         #: Keepout intent records (PCB keepout stretch): ``{"x_mm","y_mm","w_mm","h_mm","layers","purpose"}``.
@@ -591,6 +592,102 @@ class Board:
             rec["documentation_note"] = str(documentation_note).strip()
         self._stackup_references.append(rec)
         return path
+
+    def declare_power_entry(self, net, component):
+        """Where current enters *net* (L4-ANA-008): a connector, or a regulator without a model.
+
+        Only needed when the voltage-drop check cannot tell: a net driven by a modelled regulator,
+        or with exactly one connector on it, finds its entry by itself.
+        """
+        name = str(getattr(net, "name", net)).strip()
+        self._power_entries.setdefault(name, []).append(component)
+        return net
+
+    def _power_entry_refs(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for net, comps in (getattr(self, "_power_entries", None) or {}).items():
+            refs = []
+            for c in comps:
+                part = getattr(c, "part", c)
+                ref = str(getattr(part, "refdes", None) or getattr(part, "ref", None) or c)
+                refs.append(ref)
+            out[net] = refs
+        return out
+
+    def power_integrity(
+        self,
+        pcb_path: str | os.PathLike[str],
+        *,
+        project_name: str = "power_integrity",
+        output_dir: str | os.PathLike[str] | None = None,
+        pitch_mm: float = 0.25,
+        temp_c: float = 25.0,
+        via_plating_mm: float = 0.02,
+        thermal: bool = True,
+        ambient_c: float = 25.0,
+        surface_h_w_m2k: float = 10.0,
+    ) -> dict:
+        """DC voltage drop on the routed power nets of *pcb_path* (L4-ANA-008), and the board
+        temperature those dissipations give (``thermal``).
+
+        Currents come from a SPICE operating point of this design (per pin); the copper of each
+        power net becomes a resistor mesh solved with ngspice. Writes
+        ``<project>.openhac-power-integrity.json`` / ``.md`` and returns the report.
+        """
+        import json
+
+        from openhac.compiler.pcb_physics import collect_net_currents_a
+        from openhac.compiler.power_mesh import PartInfo, analyze, extract_copper, report_markdown, skipped_parts
+        from openhac.compiler.spice_gen import spice_circuit_parts
+        from openhac.compiler.spice_generated import try_generate
+        from openhac.compiler.spice_nodes import ground_alias_set
+
+        out = Path(output_dir) if output_dir is not None else Path(pcb_path).parent
+        work = out / f"{project_name}.power-integrity"
+        work.mkdir(parents=True, exist_ok=True)
+        self.simulate(project_name, output_dir=str(work), spice_analysis_lines=[".op"])
+        cir_text = (work / f"{project_name}.cir").read_text(encoding="utf-8", errors="replace")
+        skipped = skipped_parts(cir_text)
+        parts: dict[str, PartInfo] = {}
+        for part in spice_circuit_parts()[1]:
+            ref = str(getattr(part, "refdes", None) or getattr(part, "ref", "") or "")
+            if not ref:
+                continue
+            gm, _why = try_generate(part)
+            parts[ref] = PartInfo(ref, gm, skipped.get(ref, ""))
+        rails = dict(getattr(self, "_spice_rails", None) or {})
+        for k, v in (getattr(self, "declared_supply_voltages_v", None) or {}).items():
+            rails.setdefault(str(k), float(v))
+        cu = extract_copper(Path(pcb_path))
+        gnames = ground_alias_set()
+        ground = {p.net for p in cu.pads if p.net.upper() in gnames}
+        rep = analyze(cu, cir_text, rails=rails, ground_nets=ground, budgets=collect_net_currents_a(self),
+                      parts=parts, work=work, entries=self._power_entry_refs(), pitch_mm=pitch_mm, temp_c=temp_c,
+                      via_plating_mm=via_plating_mm)
+        rep["pcb"] = str(pcb_path)
+        if thermal and rep.get("power_w"):
+            from openhac.compiler.board_thermal import (
+                ThermalParams,
+                board_outline,
+                solve_board_thermal,
+                thermal_records,
+            )
+
+            tp = ThermalParams(ambient_c=ambient_c, h=surface_h_w_m2k, via_plating_mm=via_plating_mm)
+            th = solve_board_thermal(cu, board_outline(Path(pcb_path)), rep["power_w"], work / "thermal", params=tp,
+                                     records=thermal_records(parts))
+            for row in th.parts:
+                row["power_basis"] = (rep.get("power_basis") or {}).get(row["ref"], "")
+            rep["thermal"] = {"total_w": round(th.total_w, 5), "hottest": th.hottest, "parts": th.parts,
+                              "assumptions": th.notes,
+                              "state": "fail" if any(r.get("ok") is False for r in th.parts) else "pass"}
+            if rep["thermal"]["state"] == "fail":
+                rep["state"] = "fail"
+        (out / f"{project_name}.openhac-power-integrity.json").write_text(json.dumps(rep, indent=2) + "\n",
+                                                                          encoding="utf-8")
+        (out / f"{project_name}.openhac-power-integrity.md").write_text(report_markdown(rep), encoding="utf-8")
+        logger.info("Power integrity (%s): %s", project_name, rep.get("state"))
+        return rep
 
     def declare_net_route_role(self, net, role: str):
         """PRO-001: set route role for *net* (``autoroute_ok`` / ``manual`` / ``critical``).

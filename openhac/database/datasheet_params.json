@@ -835,6 +835,18 @@
      "unit": "C/W",
      "cond": "SOT-223 package; can vary with mounting (ground plane / power plane)",
      "where": "p.2, Thermal Resistance"
+    },
+    "theta_jc": {
+     "max": 15.0,
+     "unit": "C/W",
+     "cond": "junction to case, all packages",
+     "where": "p.3, Electrical Characteristics, Thermal Resistance Junction-to-Case"
+    },
+    "tj_max": {
+     "max": 125.0,
+     "unit": "C",
+     "cond": "operating junction temperature range -40 to 125 C (control section and power transistor)",
+     "where": "p.2, Absolute Maximum Ratings, Operating Junction Temperature Range"
     }
    }
   },

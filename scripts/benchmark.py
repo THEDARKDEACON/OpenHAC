@@ -45,7 +45,7 @@ _LOWER_BETTER = ("drc_errors", "unconnected", "erc_errors", "sch_defects")
 # Result states (L4 spec 1.3). A metric from a phase that crashed, was skipped or timed out
 # is ``not_run``: never 0 errors and never a pass.
 STATES = ("not_run", "fail", "incomplete", "pass")  # worst .. best
-_STATE_KEYS = ("routing_state", "erc_state", "schematic_state", "spice_state", "constraints_state")
+_STATE_KEYS = ("routing_state", "erc_state", "schematic_state", "spice_state", "constraints_state", "pi_state")
 
 # Which compile phase produces each group of metrics.
 _NEEDS = {
@@ -144,6 +144,35 @@ def _run_board(board: dict, out_root: Path, *, timeout: int) -> dict:
     res.update(_run_spice(board, out / "spice", env, timeout=timeout))
     if pcb.is_file():
         res.update(_run_fab(pcb, out / "fab", res))
+        res.update(_run_power(board, pcb, out / "power", env, timeout=timeout))
+    return res
+
+
+def _run_power(board: dict, pcb: Path, out: Path, env: dict, *, timeout: int) -> dict:
+    """DC voltage drop on the routed power nets (L4-ANA-008)."""
+    cmd = [sys.executable, "-m", "openhac", "power-check", str(_REPO / board["script"]), "--name", board["name"],
+           "--pcb", str(pcb), "-o", str(out), *board.get("args", [])]
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(cmd, cwd=str(_REPO), env=env, capture_output=True, text=True, timeout=timeout)
+        log = (r.stdout or "") + (r.stderr or "")
+    except subprocess.TimeoutExpired:
+        log = "timeout"
+    (out / "power-check.log").write_text(log)
+    rep_path = out / f"{board['name']}.openhac-power-integrity.json"
+    if not rep_path.is_file():
+        return {"pi_state": "not_run", "pi_reason": "no report written" if log != "timeout" else "timeout"}
+    rep = json.loads(rep_path.read_text())
+    res: dict = {"pi_state": rep.get("state", "not_run")}
+    res["pi_drop_mv"] = {n: r.get("worst_drop_mv", r.get("worst_rise_mv")) for n, r in rep.get("nets", {}).items()}
+    th = rep.get("thermal") or {}
+    if th:
+        res["thermal_hottest_c"] = (th.get("hottest") or {}).get("temp_c")
+        res["thermal_total_w"] = th.get("total_w")
+    notes = [f"{n}: {x}" for n, r in rep.get("nets", {}).items() for x in r.get("notes", [])]
+    bad = [f"{p['ref']} {p['check']} {p['at_pins_v']} V < {p['min_v']} V" for p in rep.get("parts", []) if not p.get("ok")]
+    if bad or notes:
+        res["pi_reason"] = "; ".join(bad + notes)
     return res
 
 
@@ -250,7 +279,7 @@ def _regressions(cur: dict, base: dict) -> list[str]:
 
 def _markdown(results: list[dict]) -> str:
     cols = ["name", "class", "compile_ok", "placed", "parts", "routing_state", "unconnected", "drc_errors", "vias",
-            "board_area_mm2", "erc_state", "sch_defects", "constraints_state", "spice_state", "fab_summary",
+            "board_area_mm2", "erc_state", "sch_defects", "constraints_state", "spice_state", "pi_state", "fab_summary",
             "asm_summary", "seconds"]
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in results:

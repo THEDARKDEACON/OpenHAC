@@ -296,8 +296,15 @@ def _regulator(p: _P, pins: list[tuple[str, str]], m: GeneratedModel) -> list[st
     m.dc_groups.append(group)
     m.drives.append(next(n for n, _ in pins if _term(n) == vout))
     m.hiz += extra_gnd + [n for n in r.rest()]
-    if p.has("vin_max"):
-        m.ranges.append((vin_num, gnd_num, None, float(p.params["vin_max"]["max"]), "input voltage"))
+    vin_hi = float(p.params["vin_max"]["max"]) if p.has("vin_max") else None
+    rows = sorted((r for r in (p.params.get("dropout", {}).get("rows") or []) if isinstance(r.get("typ"), (int, float))),
+                  key=lambda r: float(r.get("iout", 0.0)))
+    vin_lo = vnom + float(rows[0]["typ"]) if rows else None
+    if vin_lo is not None:
+        m.basis.append(f"minimum input {vin_lo:.4g} V = VOUT {vnom:g} V + typical dropout "
+                       f"{float(rows[0]['typ']):g} V at {float(rows[0].get('iout', 0)):g} A (lowest current on record)")
+    if vin_hi is not None or vin_lo is not None:
+        m.ranges.append((vin_num, gnd_num, vin_lo, vin_hi, "input voltage"))
     return body
 
 

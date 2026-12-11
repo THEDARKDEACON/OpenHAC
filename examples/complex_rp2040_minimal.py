@@ -279,6 +279,9 @@ def build_board() -> Board:
     board.declare_power_rail("3V3", ldo.v3v3)
     board.declare_power_rail("VDD_1V1", core.v1v1)
     board.declare_power_rail("GND", usb.gnd)
+    # VBUS also reaches a header pin (power out); power comes in at the USB connector.
+    board.declare_power_entry(usb.vbus, usb.usb)
+    board.declare_power_entry(usb.gnd, usb.usb)
     board.declare_rail_conversion("VBUS_5V", "3V3", efficiency=0.66)  # linear: 3.3 / 5
     board.declare_rail_conversion("3V3", "VDD_1V1", efficiency=0.33)  # on-chip linear regulator
     board.set_net_current("VBUS_5V", 0.5, note="USB 2.0 port limit")

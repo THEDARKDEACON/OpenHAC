@@ -124,9 +124,11 @@ class StatusLed(Module):
         self.v3v3, self.gnd = Net("3V3"), Net("GND")
         self.rled = self.add(_r("R_LED_1K", "1k"))
         self.led = self.add(_led("D_STATUS"))
+        # Resistor in series with the LED (Device:LED: pin 2 anode, pin 1 cathode).
+        self.led_a = Net("LED_A")
         self.rled[1] += self.v3v3
-        self.rled[2] += self.gnd
-        self.led[2] += self.v3v3
+        self.rled[2] += self.led_a
+        self.led[2] += self.led_a
         self.led[1] += self.gnd
         self.r_probe = self.add(_r("R_PROBE_4K7", "4k7"))
         self.c_probe = self.add(_c("C_PROBE_1U", "1uF"))

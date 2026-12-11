@@ -24,7 +24,8 @@
       "drc_errors": 0,
       "unconnected": 0,
       "erc_errors": 0,
-      "sch_defects": 0
+      "sch_defects": 0,
+      "pi_state": "incomplete"
     },
     {
       "name": "rs485_signoff_node",
@@ -50,7 +51,8 @@
       "drc_errors": 0,
       "unconnected": 0,
       "erc_errors": 0,
-      "sch_defects": 0
+      "sch_defects": 0,
+      "pi_state": "incomplete"
     },
     {
       "name": "rp2040_sensor_node",
@@ -87,7 +89,8 @@
       "drc_errors": 0,
       "unconnected": 0,
       "erc_errors": 0,
-      "sch_defects": 0
+      "sch_defects": 0,
+      "pi_state": "pass"
     },
     {
       "name": "rs485_node",
@@ -113,7 +116,8 @@
       "drc_errors": 0,
       "unconnected": 0,
       "erc_errors": 0,
-      "sch_defects": 0
+      "sch_defects": 0,
+      "pi_state": "pass"
     },
     {
       "name": "stm32_can_node",
@@ -139,7 +143,8 @@
       "drc_errors": 0,
       "unconnected": 0,
       "erc_errors": 0,
-      "sch_defects": 0
+      "sch_defects": 0,
+      "pi_state": "pass"
     },
     {
       "name": "sensor_hub",
@@ -164,7 +169,8 @@
       "drc_errors": 0,
       "unconnected": 0,
       "erc_errors": 0,
-      "sch_defects": 0
+      "sch_defects": 0,
+      "pi_state": "pass"
     },
     {
       "name": "rp2040_minimal",
@@ -185,7 +191,8 @@
       "drc_errors": 1,
       "erc_errors": 0,
       "sch_defects": 0,
-      "note": "Recorded 3 Dec 2026 (KiCad 10.0.6, FreeRouting 2.2.4 + 2.1.0). Routes partially: 17-19 unconnected across recent runs, 16 of 17 at the 0.4 mm QFN (signal escape is the next lever). drc_errors=1 is the USB pair skew while USB_DP is not completely routed (length tuning waits for complete routing). unconnected is not gated until the board routes fully."
+      "note": "Recorded 3 Dec 2026 (KiCad 10.0.6, FreeRouting 2.2.4 + 2.1.0). Routes partially: 17-19 unconnected across recent runs, 16 of 17 at the 0.4 mm QFN (signal escape is the next lever). drc_errors=1 is the USB pair skew while USB_DP is not completely routed (length tuning waits for complete routing). unconnected is not gated until the board routes fully.",
+      "pi_state": "incomplete"
     },
     {
       "name": "uno_r3",
@@ -206,7 +213,8 @@
       "drc_errors": 0,
       "erc_errors": 0,
       "sch_defects": 0,
-      "note": "Recorded 3 Dec 2026 (KiCad 10.0.6, FreeRouting 2.2.4 + 2.1.0). All 48 parts inside the declared 68.58 x 53.34 mm outline; 1 connection unrouted in the recording run (1-17 across runs); USB pair length-matched by a meander. unconnected is not gated until the board routes fully."
+      "note": "Recorded 3 Dec 2026 (KiCad 10.0.6, FreeRouting 2.2.4 + 2.1.0). All 48 parts inside the declared 68.58 x 53.34 mm outline; 1 connection unrouted in the recording run (1-17 across runs); USB pair length-matched by a meander. unconnected is not gated until the board routes fully.",
+      "pi_state": "incomplete"
     }
   ]
 }

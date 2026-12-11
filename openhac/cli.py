@@ -839,6 +839,36 @@ def cmd_compile(args):
         restore_catalog_overlay_env(_prev_catalog_overlay)
 
 
+def cmd_power_check(args):
+    """DC voltage drop on the routed power nets of a compiled board (L4-ANA-008)."""
+    import json
+
+    from openhac.core.base import Component
+
+    Component.allow_risky_part_lookups = bool(getattr(args, "allow_risky_parts", False))
+    _apply_board_sidecars(args.script, args)
+    user_module = _load_user_script(args.script)
+    board = _find_board_instance(user_module)
+    if board is None:
+        logger.error("No Board instance found. Assign your design to `board` for `openhac power-check`.")
+        sys.exit(2)
+    name = args.name or _default_project_name(args.script)
+    rep = board.power_integrity(
+        args.pcb,
+        project_name=name,
+        output_dir=args.output_dir,
+        pitch_mm=args.pitch_mm,
+        temp_c=args.temp_c,
+        via_plating_mm=args.via_plating_um / 1000.0,
+        thermal=not args.no_thermal,
+        ambient_c=args.ambient_c,
+        surface_h_w_m2k=args.surface_h,
+    )
+    print(json.dumps({"state": rep.get("state"), "thermal": (rep.get("thermal") or {}).get("hottest"), "nets": {n: {k: v for k, v in r.items() if k != "mesh"}
+                                                         for n, r in rep.get("nets", {}).items()}}, indent=2))
+    sys.exit(1 if rep.get("state") == "fail" else 0)
+
+
 def cmd_simulate(args):
     """Generate SPICE netlist from a hardware description."""
     import json
@@ -1977,6 +2007,25 @@ def main(argv=None):
         help="Target KiCad version for schematic/PCB compatibility (6, 7, 8, 9, 10, or auto). Sets OPENHAC_TARGET_KICAD.",
     )
     p_preview.set_defaults(func=cmd_preview)
+
+    p_pi = subparsers.add_parser(
+        "power-check", help="DC voltage drop on the routed power nets of a compiled board (L4-ANA-008)"
+    )
+    p_pi.add_argument("script", help="Path to the hardware description .py file")
+    _add_board_sidecar_flag(p_pi)
+    p_pi.add_argument("--pcb", required=True, help="Routed .kicad_pcb of this design")
+    p_pi.add_argument("--name", default=None, help="Output base name (default: script basename)")
+    p_pi.add_argument("-o", "--output-dir", default=None, metavar="DIR", help="Report directory (default: next to --pcb)")
+    p_pi.add_argument("--pitch-mm", type=float, default=0.25, help="Zone mesh pitch (default 0.25 mm)")
+    p_pi.add_argument("--temp-c", type=float, default=25.0, help="Copper temperature for resistivity (default 25 C)")
+    p_pi.add_argument("--via-plating-um", type=float, default=20.0,
+                      help="Via barrel plating thickness (default 20 um; fab dependent)")
+    p_pi.add_argument("--no-thermal", action="store_true", help="Skip the board temperature solve")
+    p_pi.add_argument("--ambient-c", type=float, default=25.0, help="Ambient temperature (default 25 C)")
+    p_pi.add_argument("--surface-h", type=float, default=10.0,
+                      help="Surface heat-transfer coefficient, W/m^2K, each face (default 10: still air)")
+    p_pi.add_argument("--allow-risky-parts", action="store_true", help="Allow low-confidence live/JIT part mapping")
+    p_pi.set_defaults(func=cmd_power_check)
 
     p_sim = subparsers.add_parser("simulate", help="Generate SPICE netlist")
     p_sim.add_argument("script", help="Path to the hardware description .py file")
