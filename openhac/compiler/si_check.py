@@ -29,6 +29,7 @@ from typing import Any
 
 from openhac.compiler.field2d import C_LIGHT, LineParams, microstrip, solve, stripline
 from openhac.compiler.power_mesh import Copper, Fill, Track, raster_cells
+from openhac.compiler.routed_length import net_length
 from openhac.compiler.stackup import Stackup
 
 # Interface standards: edge (10-90 %) and impedance targets. Values from the standards where they
@@ -340,8 +341,11 @@ def analyze_si(inp: SiInputs) -> dict:
             prow.update(state="incomplete", notes=["pair not routed"])
             rep["pairs"].append(prow)
             continue
-        lp_ = sum(map(_seg_len, tp))
-        ln_ = sum(map(_seg_len, tn))
+        # Lengths as KiCad's skew rule measures them (tracks, via spans, the straight-line rule
+        # inside pads): a track sum missed 3.1 mm of via skew on the UNO USB pair.
+        lp_ = net_length(cu, pr["p"]).total_mm
+        ln_ = net_length(cu, pr["n"]).total_mm
+        tp_len = sum(map(_seg_len, tp))  # track only: the weight of impedance and coupling figures
         coupled = 0.0
         zsum = 0.0
         zs: list[float] = []
@@ -373,13 +377,14 @@ def analyze_si(inp: SiInputs) -> dict:
                 odd[id(t)] = (lp.z0(), lp.eps_eff())
                 zsum += z * _seg_len(t)
             zs.append(z)
-        zavg = zsum / lp_ if lp_ else None
+        zavg = zsum / tp_len if tp_len else None
         pedge = float((std or {}).get("edge_s") or edge_of(pr["p"])[0] or 1e-9)
         eeff = (geom(tp[0].layer).get("er", 4.5) + 1) / 2
         delay = max(lp_, ln_) * 1e-3 * math.sqrt(eeff) / C_LIGHT
         long_ = delay > pedge * LUMPED_FRACTION
         prow.update(length_mm=[round(lp_, 2), round(ln_, 2)], skew_mm=round(abs(lp_ - ln_), 2),
-                   coupled_pct=round(100 * coupled / lp_, 1), zdiff_avg_ohm=round(zavg, 1) if zavg else None,
+                   coupled_pct=round(100 * coupled / tp_len, 1) if tp_len else 0.0,
+                   zdiff_avg_ohm=round(zavg, 1) if zavg else None,
                    zdiff_range_ohm=[round(min(zs), 1), round(max(zs), 1)] if zs else None,
                    vias=[sum(1 for v in cu.vias if v.net == pr["p"]), sum(1 for v in cu.vias if v.net == pr["n"])],
                    edge_s=pedge, electrically_long=long_, delay_ps=round(delay * 1e12, 1))
@@ -393,8 +398,8 @@ def analyze_si(inp: SiInputs) -> dict:
         elif zs and not long_:
             prow["notes"].append(f"electrically short for a {pedge * 1e9:.3g} ns edge ({delay * 1e12:.0f} ps < "
                                 f"{pedge * LUMPED_FRACTION * 1e12:.0f} ps): impedance not critical")
-        if long_ and coupled / lp_ < 0.5:
-            prow["notes"].append(f"only {100 * coupled / lp_:.0f}% of the pair is routed together")
+        if long_ and tp_len and coupled / tp_len < 0.5:
+            prow["notes"].append(f"only {100 * coupled / tp_len:.0f}% of the pair is routed together")
         if not std and not pr.get("standard"):
             prow["notes"].append("no interface standard declared: edge assumed "
                                 f"{pedge * 1e9:.3g} ns (declare_diff_pair(..., standard=...))")

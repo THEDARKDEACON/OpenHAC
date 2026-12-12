@@ -35,7 +35,7 @@ Status values:
 | Thermal vias | declared-only | intent list |
 | Controlled impedance | modelled | closed-form, quasi-static: microstrip (Hammerstad–Jensen), stripline (Wheeler), CPW/GCPW (exact elliptic); unreachable targets raise. Not EM-verified |
 | Diff-pair geometry | modelled | IPC-2141A edge-coupled microstrip approximation (±10%); confirm with fab stackup tool |
-| Diff-pair routing | modelled | width/gap recorded (FreeRouting routes the two nets separately); **length matching after routing**: the shorter net of each matched group gets a clearance-checked meander, and diff pairs with `length_match_mm` now get a KiCad skew rule so DRC checks the result. Matching waits for a net to be completely routed |
+| Diff-pair routing | modelled | width/gap recorded (FreeRouting routes the two nets separately); **length matching after routing**: the shorter net of each matched group gets a clearance-checked meander, lengths measured as KiCad's DRC measures them (via spans, in-pad straight lines) and checked against DRC afterwards, and diff pairs with `length_match_mm` now get a KiCad skew rule so DRC checks the result. Matching waits for a net to be completely routed |
 | EM field solve (S-params) | absent | no OpenEMS/FDTD integration |
 | Decoupling distance | checked | SIG-012 when positions present |
 | Decoupling / crystal load caps present | checked | from IR pin types and symbols (blocking in fabrication) |

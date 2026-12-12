@@ -4,19 +4,23 @@ FreeRouting does not length-match, so a declared pair (``declare_diff_pair(...,
 length_match_mm=...)`` / ``declare_length_match_intent``) came out 4+ mm apart on the RP2040 USB
 pair against a 0.5 mm limit, and nothing corrected it. This pass adds the missing length:
 
-1. each net's routed length is the sum of its track segments (as KiCad's skew rule measures);
+1. each net's routed length is measured as KiCad's skew rule measures it
+   (``routed_length.net_length``: tracks, plus each via's span between the layers it joins,
+   less the straight-line rule inside pads), or taken from KiCad's DRC where it reports the net;
 2. for a net shorter than the longest by more than the tolerance, the longest straight segment
    with free room on one side gets a meander: square bumps of height ``h`` on a pitch ``s``,
    each bump adding ``2 h``, centred in the segment;
 3. every new segment must keep the clearance (plus half widths) from other nets' copper and stay
    inside the board, else the next window / smaller pitch / other side is tried;
-4. KiCad DRC is the judge afterwards: a net that could not be tuned stays a reported error.
+4. KiCad's DRC is run again afterwards; a net it still finds short gets the remainder, and one
+   that cannot be tuned stays a reported error.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -148,10 +152,9 @@ def matched_groups(board: Any) -> list[tuple[str, list[str], float]]:
     return out
 
 
-def _unconnected_nets(pcb_path: str) -> set[str] | None:
-    """Nets KiCad's DRC reports with unconnected items (None when kicad-cli is unavailable)."""
+def _drc_json(pcb_path: str) -> dict[str, Any] | None:
+    """KiCad's DRC report for *pcb_path* (None when kicad-cli is unavailable)."""
     import json
-    import re
     import subprocess
     import tempfile
     from pathlib import Path
@@ -167,94 +170,187 @@ def _unconnected_nets(pcb_path: str) -> set[str] | None:
                        capture_output=True, text=True, timeout=600)
         if not rep.is_file():
             return None
-        data = json.loads(rep.read_text())
+        return json.loads(rep.read_text())
+
+
+_NET_IN_ITEM = re.compile(r"\[([^\]]+)\]")
+_SKEW = re.compile(r"target net length ([\d.]+) mm \(from (.+)\); actual ([\d.]+) mm\)\s*$")
+
+
+def unconnected_nets(drc: dict[str, Any]) -> set[str]:
+    """Nets a DRC report lists with unconnected items."""
     nets: set[str] = set()
-    for u in data.get("unconnected_items") or []:
+    for u in drc.get("unconnected_items") or []:
         for item in u.get("items") or []:
-            m = re.search(r"\[([^\]]+)\]", str(item.get("description") or ""))
+            m = _NET_IN_ITEM.search(str(item.get("description") or ""))
             if m:
                 nets.add(m.group(1))
     return nets
 
 
-def tune_lengths(pcb_path: str, board: Any, *, clearance: float = 0.2) -> list[str]:
-    """Meander the short nets of each matched group in *pcb_path*. Returns a line per action."""
+def drc_skew(drc: dict[str, Any]) -> dict[str, tuple[float, str, float]]:
+    """``net -> (target_mm, longest_net, actual_mm)`` for every skew violation in a DRC report,
+    as KiCad measured them."""
+    out: dict[str, tuple[float, str, float]] = {}
+    for v in drc.get("violations") or []:
+        if v.get("type") != "skew_out_of_range":
+            continue
+        m = _SKEW.search(str(v.get("description") or ""))
+        items = v.get("items") or []
+        n = _NET_IN_ITEM.search(str(items[0].get("description") or "")) if items else None
+        if m and n:
+            out[n.group(1)] = (float(m.group(1)), m.group(2), float(m.group(3)))
+    return out
+
+
+class _Tracks:
+    """The board's tracks by net and the copper a meander must clear, kept current as it changes."""
+
+    def __init__(self, pcb: Any):
+        import pcbnew
+
+        self.pcb, self.pcbnew, mm = pcb, pcbnew, pcbnew.ToMM
+        self.by_net: dict[str, list[Any]] = {}
+        self.obstacles: list[Obstacle] = []
+        for t in pcb.GetTracks():
+            if t.GetClass() == "PCB_TRACK":
+                self.by_net.setdefault(str(t.GetNetname()), []).append(t)
+                s = self.seg(t)
+                self.obstacles.append(Obstacle(s.net, s.layer, (0, 0, 0, 0), s))
+            elif t.GetClass() == "PCB_VIA":
+                r = mm(t.GetWidth(pcbnew.F_Cu)) / 2
+                x, y = mm(t.GetPosition().x), mm(t.GetPosition().y)
+                self.obstacles.append(Obstacle(str(t.GetNetname()), None, (x - r, y - r, x + r, y + r)))
+        for fp in pcb.GetFootprints():
+            for pad in fp.Pads():
+                bb = pad.GetBoundingBox()
+                th = int(pad.GetAttribute()) != int(getattr(pcbnew, "PAD_ATTRIB_SMD", 1))
+                layer = None if th else (int(pcbnew.F_Cu) if pad.IsOnLayer(pcbnew.F_Cu) else int(pcbnew.B_Cu))
+                self.obstacles.append(Obstacle(str(pad.GetNetname()), layer, (mm(bb.GetLeft()), mm(bb.GetTop()),
+                                                                              mm(bb.GetRight()), mm(bb.GetBottom()))))
+        try:
+            eb = pcb.GetBoardEdgesBoundingBox()
+            self.outline: Rect | None = (mm(eb.GetLeft()) + 0.3, mm(eb.GetTop()) + 0.3,
+                                         mm(eb.GetRight()) - 0.3, mm(eb.GetBottom()) - 0.3)
+        except Exception:  # noqa: BLE001
+            self.outline = None
+
+    def seg(self, t: Any) -> Seg:
+        mm = self.pcbnew.ToMM
+        return Seg(str(t.GetNetname()), int(t.GetLayer()), (mm(t.GetStart().x), mm(t.GetStart().y)),
+                   (mm(t.GetEnd().x), mm(t.GetEnd().y)), mm(t.GetWidth()))
+
+    def lengthen(self, net: str, extra: float, clearance: float) -> int | None:
+        """Add a meander of *extra* mm to *net*; the number of new segments, or None if no room."""
+        pcbnew = self.pcbnew
+        tracks = self.by_net.get(net, [])
+        plan = plan_tuning([self.seg(t) for t in tracks], extra, self.obstacles, clearance=clearance,
+                           outline=self.outline)
+        if plan is None:
+            return None
+        seg, path = plan
+        old = next(t for t in tracks if self.seg(t) == seg)
+        self.pcb.Remove(old)
+        tracks.remove(old)
+        self.obstacles = [o for o in self.obstacles if o.seg != seg]
+        for a, b in path:
+            t = pcbnew.PCB_TRACK(self.pcb)
+            t.SetNetCode(old.GetNetCode())
+            t.SetLayer(old.GetLayer())
+            t.SetWidth(old.GetWidth())
+            t.SetStart(pcbnew.VECTOR2I(int(pcbnew.FromMM(a[0])), int(pcbnew.FromMM(a[1]))))
+            t.SetEnd(pcbnew.VECTOR2I(int(pcbnew.FromMM(b[0])), int(pcbnew.FromMM(b[1]))))
+            self.pcb.Add(t)
+            tracks.append(t)
+            self.obstacles.append(Obstacle(net, seg.layer, (0, 0, 0, 0), Seg(net, seg.layer, a, b, seg.width)))
+        return len(path)
+
+
+def tune_lengths(pcb_path: str, board: Any, *, clearance: float = 0.2, verify: bool = True,
+                 rounds: int = 2) -> list[str]:
+    """Meander the short nets of each matched group in *pcb_path*. Returns a line per action.
+
+    Lengths are KiCad's (``routed_length.net_length``: tracks, via spans, the straight-line
+    rule inside pads), and where KiCad's DRC reports a skew violation its own figures are used.
+    After tuning, DRC is run again; a net it still finds short gets the remainder (up to
+    *rounds* more times), and a difference between the two measures is reported."""
     groups = matched_groups(board)
     if not groups:
         return []
     import pcbnew
 
-    open_nets = _unconnected_nets(pcb_path) or set()
+    from openhac.compiler.power_mesh import extract_copper
+    from openhac.compiler.routed_length import net_length
 
+    drc = _drc_json(pcb_path)
+    open_nets = unconnected_nets(drc) if drc else set()
+    measured = drc_skew(drc) if drc else {}
+    cu = extract_copper(pcb_path)
+    lengths: dict[str, float] = {}
+    for _name, nets, _tol in groups:
+        for n in nets:
+            lengths[n] = measured[n][2] if n in measured else net_length(cu, n).total_mm
+            if n in measured and abs(measured[n][2] - net_length(cu, n).total_mm) > 0.01:
+                logger.warning("Length tuning: %s measures %.3f mm here, %.3f mm in KiCad's DRC", n,
+                               net_length(cu, n).total_mm, measured[n][2])
     pcb = pcbnew.LoadBoard(str(pcb_path))
-    mm = pcbnew.ToMM
-    tracks = [t for t in pcb.GetTracks() if t.GetClass() == "PCB_TRACK"]
-    by_net: dict[str, list[Any]] = {}
-    for t in tracks:
-        by_net.setdefault(str(t.GetNetname()), []).append(t)
-    obstacles: list[Obstacle] = []
-    for t in tracks:
-        s = Seg(str(t.GetNetname()), int(t.GetLayer()), (mm(t.GetStart().x), mm(t.GetStart().y)),
-                (mm(t.GetEnd().x), mm(t.GetEnd().y)), mm(t.GetWidth()))
-        obstacles.append(Obstacle(s.net, s.layer, (0, 0, 0, 0), s))
-    for v in pcb.GetTracks():
-        if v.GetClass() == "PCB_VIA":
-            r = mm(v.GetWidth()) / 2
-            x, y = mm(v.GetPosition().x), mm(v.GetPosition().y)
-            obstacles.append(Obstacle(str(v.GetNetname()), None, (x - r, y - r, x + r, y + r)))
-    for fp in pcb.GetFootprints():
-        for pad in fp.Pads():
-            bb = pad.GetBoundingBox()
-            th = int(pad.GetAttribute()) != int(getattr(pcbnew, "PAD_ATTRIB_SMD", 1))
-            layer = None if th else (int(pcbnew.F_Cu) if pad.IsOnLayer(pcbnew.F_Cu) else int(pcbnew.B_Cu))
-            obstacles.append(Obstacle(str(pad.GetNetname()), layer,
-                                      (mm(bb.GetLeft()), mm(bb.GetTop()), mm(bb.GetRight()), mm(bb.GetBottom()))))
-    try:
-        eb = pcb.GetBoardEdgesBoundingBox()
-        outline: Rect | None = (mm(eb.GetLeft()) + 0.3, mm(eb.GetTop()) + 0.3, mm(eb.GetRight()) - 0.3, mm(eb.GetBottom()) - 0.3)
-    except Exception:  # noqa: BLE001
-        outline = None
-
-    def length(net: str) -> float:
-        return sum(mm(t.GetLength()) for t in by_net.get(net, []))
+    tr = _Tracks(pcb)
 
     actions: list[str] = []
     changed = False
+    tuned: set[str] = set()
     for name, nets, tol in groups:
-        unrouted = [n for n in nets if not by_net.get(n) or n in open_nets]
+        unrouted = [n for n in nets if not tr.by_net.get(n) or n in open_nets]
         if unrouted:
             # A partly routed net has no meaningful length: matching waits for complete routing.
             actions.append(f"{name}: {', '.join(unrouted)} not completely routed; length matching skipped")
             continue
-        lengths = {n: length(n) for n in nets}
-        target = max(lengths.values())
-        for net, L in sorted(lengths.items()):
-            extra = target - L
+        tuned |= set(nets)
+        target = max(lengths[n] for n in nets)
+        for net in sorted(nets):
+            extra = target - lengths[net]
             if extra <= tol * 0.5:
                 continue  # inside the window already (aim for the middle of the tolerance)
-            segs = [Seg(net, int(t.GetLayer()), (mm(t.GetStart().x), mm(t.GetStart().y)),
-                        (mm(t.GetEnd().x), mm(t.GetEnd().y)), mm(t.GetWidth())) for t in by_net[net]]
-            plan = plan_tuning(segs, extra, obstacles, clearance=clearance, outline=outline)
-            if plan is None:
+            k = tr.lengthen(net, extra, clearance)
+            if k is None:
                 actions.append(f"{name}: {net} is {extra:.2f} mm short; no clear room for a meander")
                 continue
-            seg, path = plan
-            old = next(t for t in by_net[net] if (mm(t.GetStart().x), mm(t.GetStart().y)) == seg.a
-                       and (mm(t.GetEnd().x), mm(t.GetEnd().y)) == seg.b)
-            pcb.Remove(old)
-            for a, b in path:
-                t = pcbnew.PCB_TRACK(pcb)
-                t.SetNetCode(old.GetNetCode())
-                t.SetLayer(old.GetLayer())
-                t.SetWidth(old.GetWidth())
-                t.SetStart(pcbnew.VECTOR2I(int(pcbnew.FromMM(a[0])), int(pcbnew.FromMM(a[1]))))
-                t.SetEnd(pcbnew.VECTOR2I(int(pcbnew.FromMM(b[0])), int(pcbnew.FromMM(b[1]))))
-                pcb.Add(t)
-                obstacles.append(Obstacle(net, seg.layer, (0, 0, 0, 0), Seg(net, seg.layer, a, b, seg.width)))
+            lengths[net] += extra
             changed = True
-            actions.append(f"{name}: {net} lengthened by {extra:.2f} mm with a meander ({len(path)} segments)")
+            actions.append(f"{name}: {net} lengthened by {extra:.2f} mm with a meander ({k} segments)")
     if changed:
         pcbnew.SaveBoard(str(pcb_path), pcb)
+
+    # KiCad's DRC is the judge: give any net it still finds short the remainder.
+    for rnd in range(rounds + 1):
+        if not (verify and changed):
+            break
+        drc = _drc_json(pcb_path)
+        if drc is None:
+            actions.append("lengths not checked against KiCad DRC (kicad-cli unavailable)")
+            break
+        short = {n: v for n, v in drc_skew(drc).items() if n in tuned and v[0] > v[2]}
+        if not short:
+            break
+        progressed = False
+        for net, (target, longest, actual) in sorted(short.items()):
+            if abs(actual - lengths[net]) > 0.01:
+                actions.append(f"{net}: {lengths[net]:.3f} mm by this tuner's measure, {actual:.3f} mm by KiCad's DRC")
+            if rnd == rounds:
+                actions.append(f"{net} still {target - actual:.2f} mm shorter than {longest} after tuning")
+                continue
+            k = tr.lengthen(net, target - actual, clearance)
+            if k is None:
+                actions.append(f"{net}: {target - actual:.2f} mm short by KiCad's DRC; no clear room for a meander")
+                continue
+            lengths[net] = target
+            progressed = True
+            actions.append(f"{net} lengthened by a further {target - actual:.2f} mm ({k} segments), "
+                           "from KiCad's DRC")
+        if not progressed:
+            break
+        pcbnew.SaveBoard(str(pcb_path), pcb)
+    if changed:
         from openhac.compiler.fab_design_settings import fill_copper_zones_file
 
         fill_copper_zones_file(str(pcb_path))
@@ -263,4 +359,5 @@ def tune_lengths(pcb_path: str, board: Any, *, clearance: float = 0.2) -> list[s
     return actions
 
 
-__all__ = ["Obstacle", "Seg", "clear_of", "matched_groups", "meander", "plan_tuning", "tune_lengths"]
+__all__ = ["Obstacle", "Seg", "clear_of", "drc_skew", "matched_groups", "meander", "plan_tuning", "tune_lengths",
+           "unconnected_nets"]

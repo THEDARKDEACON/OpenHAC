@@ -98,6 +98,9 @@ class Copper:
     cu_mm: dict[str, float] = field(default_factory=dict)
     board_mm: float = 1.6
     notes: list[str] = field(default_factory=list)
+    # Depth of each copper layer as KiCad measures a via's length (``stackup.copper_heights``),
+    # from the board file's stackup block or KiCad's default for its thickness.
+    z_mm: dict[str, float] = field(default_factory=dict)
 
 
 def stackup_copper_mm(pcb_text: str) -> dict[str, float]:
@@ -121,12 +124,16 @@ def extract_copper(pcb_path: str | Path) -> Copper:
     cu = Copper()
     cu.layers = [b.GetLayerName(lay) for lay in b.GetEnabledLayers().CuStack()]
     cu.board_mm = float(mm(b.GetDesignSettings().GetBoardThickness()))
-    declared = stackup_copper_mm(Path(pcb_path).read_text(encoding="utf-8", errors="replace"))
+    text = Path(pcb_path).read_text(encoding="utf-8", errors="replace")
+    declared = stackup_copper_mm(text)
     for lay in cu.layers:
         cu.cu_mm[lay] = declared.get(lay, KICAD_DEFAULT_CU_MM)
     if not declared:
         cu.notes.append(f"the board declares no stackup: copper {KICAD_DEFAULT_CU_MM * 1000:g} um on every layer "
                         "(KiCad's default)")
+    from openhac.compiler.stackup import copper_heights, kicad_default_stackup, parse_kicad_stackup
+
+    cu.z_mm = copper_heights(parse_kicad_stackup(text) or kicad_default_stackup(len(cu.layers), cu.board_mm))
     lay_index = {name: i for i, name in enumerate(cu.layers)}
 
     for t in b.GetTracks():

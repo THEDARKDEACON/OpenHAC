@@ -163,3 +163,43 @@ def board_stackup(board) -> Stackup:
 
 def pcb_stackup(pcb_text: str, n_copper: int) -> Stackup:
     return parse_kicad_stackup(pcb_text) or default_stackup(n_copper)
+
+
+KICAD_DEFAULT_CU_MM = 0.035
+KICAD_DEFAULT_MASK_MM = 0.01  # per side
+
+
+def kicad_default_stackup(n_copper: int, board_mm: float) -> Stackup:
+    """The stackup KiCad assumes for a board file without a ``(stackup ...)`` block: 35 um
+    copper on every layer, the board thickness less 10 um of solder mask per side, and the rest
+    split evenly between the dielectrics. Measured against KiCad 10 DRC: a 1.6 mm 2-layer board's
+    via spans 1.58 mm, a 1.0 mm board's 0.98 mm, a 1.6 mm 4-layer board's F.Cu-In1.Cu 0.5325 mm."""
+    n = max(2, n_copper)
+    names = ["F.Cu"] + [f"In{i}.Cu" for i in range(1, n - 1)] + ["B.Cu"]
+    d = (board_mm - 2 * KICAD_DEFAULT_MASK_MM - n * KICAD_DEFAULT_CU_MM) / (n - 1)
+    layers: list[StackLayer] = []
+    for i, nm in enumerate(names):
+        layers.append(StackLayer(nm, "copper", KICAD_DEFAULT_CU_MM))
+        if i < n - 1:
+            layers.append(StackLayer(f"dielectric {i + 1}", "dielectric", d, 4.5, 0.02, "core"))
+    return Stackup(layers, source=f"KiCad's default for a {board_mm:g} mm {n}-layer board without a stackup block")
+
+
+def copper_heights(stackup: Stackup) -> dict[str, float]:
+    """Depth of each copper layer as KiCad's length calculation measures a via's span: the outer
+    layers at their outer surfaces, inner layers at their middles. A via between two layers
+    counts the difference (KiCad 10 DRC: F.Cu-In1.Cu on 35 um / 0.2 mm / 35 um is 0.2525 mm,
+    F.Cu-B.Cu the full copper-and-dielectric thickness)."""
+    idx = [i for i, x in enumerate(stackup.layers) if x.kind == "copper"]
+    out: dict[str, float] = {}
+    pos = 0.0
+    for i, x in enumerate(stackup.layers):
+        if x.kind == "copper":
+            if i == idx[0]:
+                out[x.name] = pos
+            elif i == idx[-1]:
+                out[x.name] = pos + x.thickness_mm
+            else:
+                out[x.name] = pos + x.thickness_mm / 2
+        pos += x.thickness_mm
+    return out
