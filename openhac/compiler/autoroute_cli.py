@@ -819,11 +819,59 @@ def keep_fixed_copper_clear(dsn_path: str | Path) -> int:
             shapes.append(f'(keepout "" (path {layer} {float(width) + 2 * clear:g} {" ".join(coords.split())}))')
     if not shapes:
         return 0
-    at = text.find('(via "', st)  # after the layer definitions, before the via list
-    if at < 0:
+    new = _insert_keepouts(text, shapes)
+    if new is None:
         return 0
-    path.write_text(text[:at] + "\n    ".join(shapes) + "\n    " + text[at:], encoding="utf-8")
+    path.write_text(new, encoding="utf-8")
     logger.info("DSN: %d keepout(s) hold other nets off fixed copper.", len(shapes))
+    return len(shapes)
+
+
+def _insert_keepouts(text: str, shapes: list[str]) -> str | None:
+    """DSN *text* with *shapes* after its layer definitions, before the via list; None if it has neither."""
+    st = text.find("(structure")
+    at = text.find('(via "', st) if st >= 0 else -1
+    if at < 0:
+        return None
+    return text[:at] + "\n    ".join(shapes) + "\n    " + text[at:]
+
+
+def keep_graphic_copper_clear(dsn_path: str | Path, pcb_path: str | Path) -> int:
+    """Keep FreeRouting off copper drawn as graphics (net-tie bars, printed antennas, copper text).
+
+    KiCad's Specctra export leaves it out, so FreeRouting routed other nets through it, every
+    crossing a short (``graphic_copper``). Each shape becomes a keepout on its layer. FreeRouting
+    keeps the class clearance to a keepout, so the shape is not grown. Returns the number added.
+    """
+    import pcbnew  # type: ignore
+
+    from openhac.compiler.graphic_copper import graphic_copper
+
+    board = pcbnew.LoadBoard(str(pcb_path))
+    default = board.GetDesignSettings().m_NetSettings.GetDefaultNetclass()
+    clearance = max(0.1, pcbnew.ToMM(default.GetClearance())) + router_clearance_margin_mm()
+    shapes_mm = graphic_copper(board, clearance_mm=clearance)
+    if not shapes_mm:
+        return 0
+    path = Path(dsn_path)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"\(unit\s+(\w+)\)", text)
+    per_mm = 1.0 / _DSN_UNIT_MM.get((m.group(1) if m else "um").lower(), 1e-3)
+
+    def polygon(layer: str, pts) -> str:
+        ring = [*pts, pts[0]]  # the DSN's y axis points up
+        return f"(polygon {layer} 0 " + " ".join(f"{x * per_mm:.1f} {-y * per_mm:.1f}" for x, y in ring) + ")"
+
+    shapes = []
+    for g in shapes_mm:
+        windows = "".join(f" (window {polygon(g.layer, h)})" for h in g.holes)
+        shapes.append(f'(keepout "" {polygon(g.layer, g.outline)}{windows})')
+    new = _insert_keepouts(text, shapes)
+    if new is None:
+        raise AutorouterFailedError(f"{path.name}: no structure section to add copper-graphic keepouts to")
+    path.write_text(new, encoding="utf-8")
+    logger.info("DSN: %d keepout(s) hold nets off copper graphics (%s).", len(shapes),
+                ", ".join(sorted({g.ref or "board" for g in shapes_mm})))
     return len(shapes)
 
 
@@ -954,6 +1002,10 @@ def export_dsn_with_ipc_widths(
         raise
     except Exception as e:
         logger.debug("DSN width assert/patch skipped: %s", e)
+    try:
+        keep_graphic_copper_clear(out, pcb)
+    except Exception as e:  # noqa: BLE001 - the DRC summary at the end still reports any short
+        logger.warning("DSN: copper graphics (net ties, antennas) not protected from routing: %s", e)
     try:
         n = pad_dsn_clearances(out, router_clearance_margin_mm())
         if n:

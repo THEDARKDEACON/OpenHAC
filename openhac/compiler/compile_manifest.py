@@ -962,6 +962,23 @@ def _write_pcb_auxiliary_constraints_json(base: Path, project_name: str, board) 
     logger.info("Wrote %s", out)
 
 
+def merge_constraint_rules(base: Path, project_name: str, board) -> None:
+    """Add the design's constraint rules to the project's ``.kicad_dru`` (safe to repeat)."""
+    from openhac.compiler.constraint_verify import UnhandledConstraintError
+
+    try:
+        from openhac.compiler.elaborator import elaborate
+        from openhac.compiler.kicad_rules import generate_kicad_dru, merge_kicad_dru
+
+        cir = elaborate(board=board)
+        if cir.constraints:
+            merge_kicad_dru(base / f"{project_name}.kicad_dru", generate_kicad_dru(cir.constraints))
+    except UnhandledConstraintError:
+        raise
+    except Exception as exc:
+        logger.debug("KiCad DRU export skipped: %s", exc)
+
+
 def _write_power_rail_handoff_json(base: Path, project_name: str, board) -> None:
     """SCH-004: standalone JSON for declared power rails (documentation / CM checklist tooling)."""
     rails = list(getattr(board, "_power_rail_intents", None) or [])
@@ -1165,18 +1182,7 @@ def write_compile_manifest(
         write_sipi_handoff_json(base, project_name, board)
     except Exception:
         pass
-    from openhac.compiler.constraint_verify import UnhandledConstraintError
-
-    try:
-        from openhac.compiler.kicad_rules import generate_kicad_dru, merge_kicad_dru
-        from openhac.compiler.elaborator import elaborate
-        cir = elaborate(board=board)
-        if cir.constraints:
-            merge_kicad_dru(base / f"{project_name}.kicad_dru", generate_kicad_dru(cir.constraints))
-    except UnhandledConstraintError:
-        raise
-    except Exception as exc:
-        logger.debug("KiCad DRU export skipped: %s", exc)
+    merge_constraint_rules(base, project_name, board)
     if generate_bom:
         _write_bom_alternates_json(base, project_name, board)
     _write_bom_expand_hint_md(base, project_name, board)
@@ -1522,6 +1528,7 @@ def write_compile_manifest(
         "circuit_backend": _backend,
         "omitted_footprint_refs": _omitted,
         "pcb_parity": dict(getattr(board, "_last_pcb_parity", None) or {}),
+        "board_check": dict(getattr(board, "_last_board_check", None) or {}),
         "suppressed_errors": list(getattr(board, "_last_suppressed_errors", None) or []),
         "enrich_failures": _enrich_fail,
         "pad_pin_warnings": _pad_warn,

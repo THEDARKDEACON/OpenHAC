@@ -694,7 +694,16 @@ def cmd_compile(args):
             target_kicad=getattr(args, "target_kicad", None),
             allow_incomplete_pcb=bool(getattr(args, "allow_incomplete_pcb", False)),
         )
-        logger.info("Compilation complete.")
+        from openhac.compiler.board_check import closing_message
+        from openhac.compiler.compile_pipeline import board_was_routed
+
+        routed = board_was_routed(board)
+        clean, message = closing_message(
+            getattr(board, "_last_board_check", None),
+            routed=routed,
+            missing_parts=len((getattr(board, "_last_pcb_parity", None) or {}).get("missing") or []),
+        )
+        logger.log(logging.INFO if clean else logging.ERROR if routed else logging.WARNING, "%s", message)
         try:
             from openhac.core.base import _IMPLICIT_PIN_EVENTS
 

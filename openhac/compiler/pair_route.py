@@ -531,6 +531,9 @@ def preroute_pairs(pcb_path: str | Path, board, *, pitch: float = 0.1) -> list[d
             pos = pad.GetPosition()
             pads_by_net.setdefault(net, []).append(
                 (PadRef(fp.GetReference(), str(pad.GetNumber()), net, (mm(pos.x), mm(pos.y)), r, pc), lays))
+    from openhac.compiler.graphic_copper import graphic_rects
+
+    obstacles += [Obstacle(lay, r, "", ref) for ref, lay, r in graphic_rects(pcb)]
     for t in pcb.GetTracks():
         w = mm(t.GetWidth()) / 2
         if t.GetClass() == "PCB_VIA":

@@ -209,6 +209,8 @@ class _Tracks:
     def __init__(self, pcb: Any):
         import pcbnew
 
+        from openhac.compiler.graphic_copper import graphic_rects
+
         self.pcb, self.pcbnew, mm = pcb, pcbnew, pcbnew.ToMM
         self.by_net: dict[str, list[Any]] = {}
         self.obstacles: list[Obstacle] = []
@@ -228,6 +230,7 @@ class _Tracks:
                 layer = None if th else (int(pcbnew.F_Cu) if pad.IsOnLayer(pcbnew.F_Cu) else int(pcbnew.B_Cu))
                 self.obstacles.append(Obstacle(str(pad.GetNetname()), layer, (mm(bb.GetLeft()), mm(bb.GetTop()),
                                                                               mm(bb.GetRight()), mm(bb.GetBottom()))))
+        self.obstacles += [Obstacle("", int(pcb.GetLayerID(lay)), r) for _ref, lay, r in graphic_rects(pcb)]
         try:
             eb = pcb.GetBoardEdgesBoundingBox()
             self.outline: Rect | None = (mm(eb.GetLeft()) + 0.3, mm(eb.GetTop()) + 0.3,

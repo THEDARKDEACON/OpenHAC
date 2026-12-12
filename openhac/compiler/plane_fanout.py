@@ -172,6 +172,11 @@ def apply_plane_fanout(pcb: Any, pcbnew: Any, board: Any, *, clearance: float = 
                        smd, mm(fpos.x), mm(fpos.y))
             pads.append(g)
             pad_objs[(g.ref, g.num)] = pad
+    from openhac.compiler.graphic_copper import graphic_rects
+
+    # Net-tie bars and other copper graphics: obstacles to every net, never fanned out.
+    pads += [PadGeo(ref, "", "", (r[0] + r[2]) / 2, (r[1] + r[3]) / 2, r, False, 0.0, 0.0)
+             for ref, _lay, r in graphic_rects(pcb, clearance_mm=clearance)]
     ns = pcb.GetDesignSettings().m_NetSettings
     dflt = ns.GetDefaultNetclass()
     via_d, drill = mm(dflt.GetViaDiameter()), mm(dflt.GetViaDrill())

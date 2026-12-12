@@ -116,6 +116,16 @@ def write_compile_post_report(state) -> str | None:
         pass
 
     parity = dict(getattr(state, "pcb_parity", None) or {})
+    check = dict(getattr(state, "board_check", None) or {})
+    if check:
+        from openhac.compiler.board_check import closing_message, detail_lines
+        from openhac.compiler.compile_pipeline import board_was_routed
+
+        routed = board_was_routed(state.board)
+        lines.append("## Is the board ready to make?")
+        lines.append(closing_message(check, routed=routed, missing_parts=len(parity.get("missing") or []))[1])
+        lines += [f"- {line}" for line in detail_lines(check, routed=routed, limit=1000)]
+        lines.append("")
     if parity:
         lines.append("## PCB completeness")
         lines.append(f"- **placed**: `{parity.get('placed')}` of `{parity.get('expected')}` netlist parts")

@@ -87,6 +87,8 @@ class CompileState:
     cir: CircuitIR | None = field(default=None, init=False)
     #: Netlist -> PCB completeness: {"expected": int, "placed": int, "missing": [refs]}.
     pcb_parity: dict = field(default_factory=dict, init=False)
+    #: KiCad DRC on the delivered board (``board_check.summarise``).
+    board_check: dict = field(default_factory=dict, init=False)
     enrich_failures: list[dict] = field(default_factory=list, init=False)
     #: Failures a phase tolerated (see ``_note_suppressed``); reported, never silent.
     suppressed_errors: list[str] = field(default_factory=list, init=False)
@@ -727,6 +729,33 @@ def phase_kicad_pcb_drc(state: CompileState) -> None:
             _stamp_board(state.board, "_last_kicad_pcb_drc_report", str(report))
         except Exception as _exc:
             _note_suppressed(state, "phase_kicad_pcb_drc: %s", _exc)
+
+
+def board_was_routed(board: object) -> bool:
+    return str(getattr(board, "_last_autoroute_path", "") or "") not in ("", "dsn_only", "skipped", "unrouted")
+
+
+def phase_board_check(state: CompileState) -> None:
+    """KiCad DRC on the delivered board under its final rules: shorts and missing connections
+    go in the log, the post-report and the compile's last line (``board_check``).
+
+    Reports only. Handoff still writes its files and exits 0 with a board that needs work;
+    fabrication has its own gates (``phase_kicad_pcb_drc``, ``phase_routing_metrics``)."""
+    if state.skip_layout or not Path(state.pcb_path).is_file():
+        return
+    from openhac.compiler.board_check import check_board, detail_lines
+    from openhac.compiler.compile_manifest import merge_constraint_rules
+
+    pcb = Path(state.pcb_path)
+    try:
+        merge_constraint_rules(pcb.parent, state.project_name, state.board)
+        state.board_check = check_board(pcb, pcb.with_name(f"{state.project_name}.openhac-drc.json"))
+    except Exception as e:  # noqa: BLE001 - "not checked" is itself reported, never a pass
+        _note_suppressed(state, "Board check failed: %s", e)
+        state.board_check = {"checked": False, "why": str(e)}
+    _stamp_board(state.board, "_last_board_check", dict(state.board_check))
+    for line in detail_lines(state.board_check, routed=board_was_routed(state.board)):
+        logger.warning("Board check: %s", line)
 
 
 def phase_catalog_lock(state: CompileState) -> None:
@@ -1933,6 +1962,7 @@ DEFAULT_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
     phase_pcb_parity,
     phase_schematic,
     phase_eco,
+    phase_board_check,
     phase_manifest,
     phase_release_zip,
     phase_completeness_gate,

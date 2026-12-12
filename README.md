@@ -25,6 +25,7 @@ Generated from [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) by `python scri
 |---|---|---|
 | Gerbers / Excellon / POS / BOM | modelled | `export_fab` |
 | Netlist ↔ PCB completeness | checked | `phase_pcb_parity`: every physical, non-DNP netlist part must be on the `.kicad_pcb`; fails the compile unless `--allow-incomplete-pcb` |
+| Board state at the end of a compile | checked | `phase_board_check`: KiCad DRC on the delivered board; shorts, missing connections and other errors are in the last log line, the post-report and the manifest. Reported, not enforced, in handoff (exit 0) |
 | Part selection (parametric search) | modelled | numeric value equality, package as a whole token, voltage/power/current ratings never relaxed; unverifiable constraints reported. No vendor-specific fallback parts |
 | Pin wiring in stdlib modules | modelled | by pin role from the selected part's pinout (`openhac.core.pin_roles`); missing names raise unless `pin_map=` is given |
 | Footprint / pinout guessing | absent (by design) | no footprint from pin count, no pin functions from package, no 8-pin default; implicit pins opt-in (`OPENHAC_ALLOW_IMPLICIT_PINS=1`) |
