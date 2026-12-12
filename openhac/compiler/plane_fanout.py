@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
+
+from openhac.compiler.length_tune import _pt_seg, _seg_seg
 
 logger = logging.getLogger("openhac.plane_fanout")
 
@@ -55,6 +58,10 @@ def _rect_dist(px: float, py: float, r: Rect) -> float:
     return math.hypot(dx, dy)
 
 
+def _grow(r: Rect, by: float) -> Rect:
+    return (r[0] - by, r[1] - by, r[2] + by, r[3] + by)
+
+
 def _is_center_pad(p: PadGeo) -> bool:
     w, h = p.rect[2] - p.rect[0], p.rect[3] - p.rect[1]
     return math.hypot(p.x - p.fp_x, p.y - p.fp_y) < 0.5 and min(w, h) >= 1.5
@@ -83,8 +90,11 @@ def plan_fanout(
     outline: Rect | None = None,
     step: float = 0.25,
     reach: float = 2.0,
+    kept_out: Callable[[PadGeo, tuple[float, float]], bool] | None = None,
 ) -> tuple[list[Fanout], list[PadGeo]]:
-    """Via spots for the SMD pads of *plane_nets*. Returns ``(placed, left_to_router)``."""
+    """Via spots for the SMD pads of *plane_nets*. Returns ``(placed, left_to_router)``.
+
+    *kept_out* says whether a pad's via at a spot, or the stub to it, enters a keep-out area."""
     r = via_d / 2
     vias: list[tuple[float, float]] = []
     placed: list[Fanout] = []
@@ -99,6 +109,19 @@ def plan_fanout(
             if _rect_dist(vx, vy, q.rect) < r + clearance:
                 return False
         if any(math.hypot(vx - ax, vy - ay) < via_d + clearance for ax, ay in vias):
+            return False
+        # And every other net's earlier via and stub (a GND stub once passed a 3V3 fan-out via
+        # at 0.025 mm: only vias were compared with vias).
+        me, at = (p.x, p.y), (vx, vy)
+        for f in placed:
+            if f.pad.net == p.net:
+                continue
+            a = (f.pad.x, f.pad.y)
+            if _pt_seg(at, a, f.via) < r + track_w / 2 + clearance or (not in_pad and (
+                    _pt_seg(f.via, me, at) < r + track_w / 2 + clearance
+                    or _seg_seg(me, at, a, f.via) < track_w + clearance)):
+                return False
+        if kept_out is not None and kept_out(p, at):
             return False
         if in_pad:
             return True
@@ -153,6 +176,28 @@ def plane_nets_of(board: Any) -> set[str]:
     }
 
 
+def _keep_out_test(pcb: Any, pcbnew: Any, *, via_d: float, track_w: float,
+                   pad_layer: Callable[[PadGeo], int]) -> Callable[[PadGeo, tuple[float, float]], bool]:
+    """``kept_out`` for :func:`plan_fanout` from the keep-outs of the board and its footprints
+    (a radio module's antenna area), tested with KiCad's own geometry."""
+    zones = [z for z in pcb.Zones() if z.GetIsRuleArea()]
+    zones += [z for fp in pcb.GetFootprints() for z in fp.Zones() if z.GetIsRuleArea()]
+    no_vias = [z for z in zones if z.GetDoNotAllowVias()]  # a through via meets every layer
+    no_tracks = [z for z in zones if z.GetDoNotAllowTracks()]
+    via_r, half = int(pcbnew.FromMM(via_d / 2)), int(pcbnew.FromMM(track_w / 2))
+
+    def vec(x: float, y: float) -> Any:
+        return pcbnew.VECTOR2I(int(pcbnew.FromMM(x)), int(pcbnew.FromMM(y)))
+
+    def kept_out(p: PadGeo, at: tuple[float, float]) -> bool:
+        if any(z.Outline().Collide(vec(*at), via_r) for z in no_vias):
+            return True
+        stub = pcbnew.SEG(vec(p.x, p.y), vec(*at))
+        return any(z.IsOnLayer(pad_layer(p)) and z.Outline().Collide(stub, half) for z in no_tracks)
+
+    return kept_out
+
+
 def apply_plane_fanout(pcb: Any, pcbnew: Any, board: Any, *, clearance: float = 0.2) -> tuple[int, int]:
     """Place and lock fanout vias on *pcb*. Returns ``(placed, left_to_router)``."""
     nets = plane_nets_of(board)
@@ -177,6 +222,11 @@ def apply_plane_fanout(pcb: Any, pcbnew: Any, board: Any, *, clearance: float = 
     # Net-tie bars and other copper graphics: obstacles to every net, never fanned out.
     pads += [PadGeo(ref, "", "", (r[0] + r[2]) / 2, (r[1] + r[3]) / 2, r, False, 0.0, 0.0)
              for ref, _lay, r in graphic_rects(pcb, clearance_mm=clearance)]
+    # High-voltage pads take up the room their voltage needs, for every other net.
+    from openhac.compiler.hv_checks import extra_spacing_mm
+
+    hv = extra_spacing_mm(board, base=clearance)
+    pads += [replace(g, rect=_grow(g.rect, hv[g.net]), smd=False) for g in list(pads) if g.net in hv]
     ns = pcb.GetDesignSettings().m_NetSettings
     dflt = ns.GetDefaultNetclass()
     via_d, drill = mm(dflt.GetViaDiameter()), mm(dflt.GetViaDrill())
@@ -186,7 +236,13 @@ def apply_plane_fanout(pcb: Any, pcbnew: Any, board: Any, *, clearance: float = 
         outline: Rect | None = (mm(eb.GetLeft()) + 0.5, mm(eb.GetTop()) + 0.5, mm(eb.GetRight()) - 0.5, mm(eb.GetBottom()) - 0.5)
     except Exception:  # noqa: BLE001
         outline = None
-    placed, left = plan_fanout(pads, nets, via_d=via_d, clearance=clearance, track_w=track_w, outline=outline)
+
+    def pad_layer(p: PadGeo) -> int:
+        return int(pcbnew.F_Cu if pad_objs[(p.ref, p.num)].IsOnLayer(pcbnew.F_Cu) else pcbnew.B_Cu)
+
+    placed, left = plan_fanout(
+        pads, nets, via_d=via_d, clearance=clearance, track_w=track_w, outline=outline,
+        kept_out=_keep_out_test(pcb, pcbnew, via_d=via_d, track_w=track_w, pad_layer=pad_layer))
 
     def vec(x: float, y: float) -> Any:
         return pcbnew.VECTOR2I(int(pcbnew.FromMM(x)), int(pcbnew.FromMM(y)))

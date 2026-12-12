@@ -54,7 +54,7 @@ Generated from [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) by `python scri
 | EM field solve (S-params) | absent | no OpenEMS/FDTD integration |
 | Decoupling distance | checked | SIG-012 when positions present |
 | Decoupling / crystal load caps present | checked | from IR pin types and symbols (blocking in fabrication) |
-| Creepage / clearance tables | modelled | HV-001/002 DRU emission from approximate tables **not yet rebuilt from IEC 60664-1 / IPC-2221B** (L4-STD-002); every board above 60 Vdc / 30 Vrms carries a warning in the log and design report |
+| Creepage / clearance tables | modelled | a net whose **declared** voltage (`Net.set_voltage`, `declare_rail`, `declared_supply_voltages_v`) needs more than 0.2 mm gets a net class with that spacing, used by the router, the copper pours, plane fan-out, pair routing, length tuning and KiCad's DRC. The distances come from approximate tables **not yet rebuilt from IEC 60664-1 / IPC-2221B** (L4-STD-002). Nets joined to a high-voltage net but not declared themselves (a mains neutral at 0 V, the far side of a dropper resistor) are **not** recognised; every board above 60 Vdc / 30 Vrms carries a warning in the log, design report and the compile's last lines |
 | Connectivity ERC (ERC-001/003) | checked | on the frozen CircuitIR; ERC-003 compares net voltage to pin domains and catalog voltage ratings |
 | SPICE netlist + ngspice OP | modelled | sign-off gates. The deck builds and solves for passives, rails and modelled parts; MCUs and digital parts are omitted. The benchmark reports `incomplete` when nodes float or parts lack models (6 of 8 boards) |
 | SPICE AC/tran validation | checked | parsers present; probe kinds optional |

@@ -552,6 +552,12 @@ def preroute_pairs(pcb_path: str | Path, board, *, pitch: float = 0.1) -> list[d
         clearance = max(0.2, float(resolve_fab_geometry_mm(board).get("min_trace_clearance_mm") or 0.2))
     except Exception:
         clearance = 0.2
+    from openhac.compiler.hv_checks import extra_spacing_mm
+
+    hv = extra_spacing_mm(board, base=clearance)
+    for o in [o for o in obstacles if o.net in hv]:
+        e = hv[o.net]
+        obstacles.append(Obstacle(o.layer, (o.rect[0] - e, o.rect[1] - e, o.rect[2] + e, o.rect[3] + e), o.net, o.ref))
     nets = {n.GetNetname(): n for n in pcb.GetNetsByName().values()} if hasattr(pcb, "GetNetsByName") else {}
     for rule in rules:
         pn, nn = rule["nets"]

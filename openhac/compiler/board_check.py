@@ -19,6 +19,8 @@ _NET = re.compile(r"\[([^\]]*)\]")
 _REF = re.compile(r"\bof (\S+)")
 # DRC reports a track running over a net tie's bar as a clearance error with no gap at all.
 _TOUCHING = re.compile(r"actual 0(?:\.0+)? mm")
+# kicad-cli stops reporting a type of error at this many: the count is then a minimum.
+_DRC_LIMIT = 499
 _SHORT_TYPES = frozenset({"shorting_items", "tracks_crossing"})
 
 
@@ -43,11 +45,13 @@ def summarise(drc: dict[str, Any]) -> dict[str, Any]:
     """``{"shorts": [{"between", "errors", "at_mm"}], "unconnected": {net: n}, "other_errors": {type: n}, "warnings"}``."""
     shorts: dict[tuple[str, ...], dict[str, Any]] = {}
     other: Counter[str] = Counter()
+    reported: Counter[str] = Counter()
     warnings = 0
     for v in drc.get("violations") or []:
         if v.get("severity", "error") != "error":
             warnings += 1
             continue
+        reported[str(v.get("type") or "?")] += 1
         if not is_short(v):
             other[str(v.get("type") or "?")] += 1
             continue
@@ -65,6 +69,7 @@ def summarise(drc: dict[str, Any]) -> dict[str, Any]:
         "shorts": [shorts[k] for k in sorted(shorts)],
         "unconnected": dict(sorted(open_nets.items(), key=lambda kv: (-kv[1], kv[0]))),
         "other_errors": dict(other.most_common()),
+        "cut_off": sorted(t for t, n in reported.items() if n >= _DRC_LIMIT),
         "warnings": warnings,
     }
 
@@ -97,7 +102,7 @@ def problems(check: dict[str, Any], *, routed: bool = True, missing_parts: int =
         out.append(_count(n_open, "missing connection") if routed else "not routed")
     n_other = sum((check.get("other_errors") or {}).values())
     if n_other:
-        out.append(_count(n_other, "other DRC error"))
+        out.append(("at least " if check.get("cut_off") else "") + _count(n_other, "other DRC error"))
     return out
 
 
@@ -114,8 +119,19 @@ def detail_lines(check: dict[str, Any], *, routed: bool = True, limit: int = 12)
         shown = ", ".join(f"{n} ({k})" if k > 1 else n for n, k in nets[:limit])
         out.append(f"missing connections: {shown}" + (f" and {_count(len(nets) - limit, 'more net')}" if len(nets) > limit else ""))
     if check.get("other_errors"):
-        out.append("other DRC errors: " + ", ".join(f"{k} {n}" for k, n in check["other_errors"].items()))
+        cut = check.get("cut_off") or []
+        out.append("other DRC errors: " + ", ".join(f"{k} {n}{' or more' if k in cut else ''}"
+                                                    for k, n in check["other_errors"].items()))
+        if cut:
+            out.append(f"KiCad stops at {_DRC_LIMIT} errors of one type; fixing these may show others")
+    if check.get("high_voltage_v"):
+        out.append(_hv_line(check))
     return out
+
+
+def _hv_line(check: dict[str, Any]) -> str:
+    return (f"this board carries up to {check['high_voltage_v']:g} V: have its high-voltage spacing checked by a "
+            "qualified engineer before building it (OpenHaC only spaces nets whose voltage is declared)")
 
 
 def closing_message(check: dict[str, Any] | None, *, routed: bool = True, missing_parts: int = 0) -> tuple[bool, str]:
@@ -126,7 +142,8 @@ def closing_message(check: dict[str, Any] | None, *, routed: bool = True, missin
         return False, f"Files written, but the board was NOT checked: {check.get('why') or 'DRC did not run'}."
     found = problems(check, routed=routed, missing_parts=missing_parts)
     if not found:
-        return True, "Compilation complete: KiCad DRC found no errors and every net is connected."
+        done = "Compilation complete: KiCad DRC found no errors and every net is connected."
+        return True, f"{done} But {_hv_line(check)}." if check.get("high_voltage_v") else done
     report = f" Full list: {check['report']}" if check.get("report") else ""
     return False, f"Files written, but the board is NOT ready to make: {', '.join(found)}.{report}"
 

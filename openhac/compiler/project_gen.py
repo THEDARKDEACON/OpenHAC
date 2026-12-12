@@ -139,7 +139,7 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
         _netclass_for_current,
         collect_net_currents_a,
     )
-    from openhac.core.physics import ipc2221_width_mm
+    from openhac.core.physics import ipc2221_width_mm, whole_um_up
 
     default_w = 0.25
     try:
@@ -184,11 +184,11 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
 
     prio = 0
     for class_name, amps in sorted(class_max_a.items(), key=lambda kv: kv[0]):
-        width_mm = ipc2221_width_mm(amps)
+        width_mm = whole_um_up(ipc2221_width_mm(amps))
         net_classes[class_name] = _kicad9_netclass_entry(
             class_name,
             track_width=width_mm,
-            clearance=max(0.2, width_mm * 0.5),
+            clearance=0.2,  # spacing follows voltage, below; current only sets the width
             via_diameter=via_for(amps)[0],
             via_drill=via_for(amps)[1],
             priority=prio,
@@ -293,7 +293,38 @@ def _ipc_class_tables(board) -> tuple[dict[str, dict], dict[str, str]]:
                 )
                 prio += 1
             assignments[net] = name
+
+    _space_nets_by_voltage(board, net_classes, assignments, fp.nets if fp is not None else set(), prio)
     return net_classes, assignments
+
+
+def _space_nets_by_voltage(board, net_classes: dict[str, dict], assignments: dict[str, str],
+                           fine_nets: set[str], prio: int) -> None:
+    """Give each net whose declared voltage needs more than its class's clearance a class that
+    has it. As a net class it binds the router, the copper pours and DRC alike.
+
+    Fine-pitch pads win below the hazardous limit (their parts are made for that voltage);
+    from it up the spacing wins, and DRC reports the pads that are too close."""
+    from openhac.compiler.hv_checks import net_working_voltages
+    from openhac.compiler.pcb_physics import VOLTAGE_CLASS_SUFFIX
+    from openhac.core.safety_tables import HAZARDOUS_V, spacing_mm_for_voltage
+
+    for net, volts in sorted(net_working_voltages(board).items()):
+        base = assignments.get(net)
+        src = net_classes[base] if base else net_classes["Default"]
+        need = spacing_mm_for_voltage(volts)
+        if need <= float(src["clearance"]) + 1e-9:
+            continue
+        if net in fine_nets and volts < HAZARDOUS_V:
+            logger.warning("Net %s at %g V wants %.2f mm clearance; its fine-pitch pads allow %.2f mm.",
+                           net, volts, need, src["clearance"])
+            continue
+        name = f"{base + '_' if base else ''}{volts:g}{VOLTAGE_CLASS_SUFFIX}"
+        if name not in net_classes:
+            net_classes[name] = {**src, "name": name, "clearance": need, "priority": prio}
+            prio += 1
+            logger.info("Voltage spacing: class %s keeps %.2f mm from other nets", name, need)
+        assignments[net] = name
 
 
 def _fab_board_rules(board) -> dict:
@@ -393,6 +424,13 @@ def _dru_ident(prefix: str, raw: str) -> str:
     return f"{prefix}_{safe}"[:80]
 
 
+def _clearance_of(cls) -> float:
+    try:
+        return float(cls.get("clearance") or 0.2)
+    except (AttributeError, TypeError, ValueError):
+        return 0.2
+
+
 def write_kicad_custom_rules(
     dru_path: str | Path,
     *,
@@ -402,12 +440,14 @@ def write_kicad_custom_rules(
     """Emit KiCad 9 ``.kicad_dru`` so DRC keeps compile-time widths / pairs / skew."""
     path = Path(dru_path)
     rules: list[str] = ["(version 1)", ""]
-    for name, cls in sorted(net_classes.items()):
+    # Where two rules match a pair of nets KiCad applies the later one, even when it is the
+    # looser: in name order a power class cancelled the spacing of a mains net beside it.
+    for name, cls in sorted(net_classes.items(), key=lambda kv: (_clearance_of(kv[1]), kv[0])):
         if name == "Default" or not isinstance(cls, dict):
             continue
         try:
             tw = round(float(cls["track_width"]), 4)
-            cl = round(float(cls.get("clearance") or max(0.2, tw * 0.5)), 4)
+            cl = round(_clearance_of(cls), 4)
             vd = round(float(cls.get("via_diameter") or 0.8), 4)
             vh = round(float(cls.get("via_drill") or 0.4), 4)
         except (TypeError, ValueError, KeyError):
@@ -424,10 +464,16 @@ def write_kicad_custom_rules(
                 tw_min = tw
         rules.append(f'(rule "{_dru_ident("OpenHaC_width", name)}"')
         rules.append(f"\t(constraint track_width (min {tw_min}mm) (opt {tw}mm) )")
-        rules.append(f"\t(constraint clearance (min {cl}mm) )")
         rules.append(f"\t(constraint via_diameter (min {vd}mm) )")
         rules.append(f"\t(constraint hole_size (min {vh}mm) )")
         rules.append(f'\t(condition "{cond}" )')
+        rules.append(")")
+        rules.append("")
+        # Not for pours: a custom rule overrides a pour's own clearance (0.5 mm), even with a
+        # smaller one. Pours keep the larger of that and the net class's clearance.
+        rules.append(f'(rule "{_dru_ident("OpenHaC_clearance", name)}"')
+        rules.append(f"\t(constraint clearance (min {cl}mm) )")
+        rules.append(f"\t(condition \"{cond} && A.Type != 'Zone' && B.Type != 'Zone'\" )")
         rules.append(")")
         rules.append("")
         dpw = cls.get("diff_pair_width")

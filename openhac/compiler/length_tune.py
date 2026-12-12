@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 logger = logging.getLogger("openhac.length_tune")
@@ -206,7 +206,7 @@ def drc_skew(drc: dict[str, Any]) -> dict[str, tuple[float, str, float]]:
 class _Tracks:
     """The board's tracks by net and the copper a meander must clear, kept current as it changes."""
 
-    def __init__(self, pcb: Any):
+    def __init__(self, pcb: Any, extra_spacing: dict[str, float] | None = None):
         import pcbnew
 
         from openhac.compiler.graphic_copper import graphic_rects
@@ -231,6 +231,12 @@ class _Tracks:
                 self.obstacles.append(Obstacle(str(pad.GetNetname()), layer, (mm(bb.GetLeft()), mm(bb.GetTop()),
                                                                               mm(bb.GetRight()), mm(bb.GetBottom()))))
         self.obstacles += [Obstacle("", int(pcb.GetLayerID(lay)), r) for _ref, lay, r in graphic_rects(pcb)]
+        # High-voltage copper takes up the room its voltage needs.
+        for o in [o for o in self.obstacles if o.net in (extra_spacing or {})]:
+            e = (extra_spacing or {})[o.net]
+            self.obstacles.append(
+                replace(o, seg=replace(o.seg, width=o.seg.width + 2 * e)) if o.seg is not None
+                else replace(o, rect=(o.rect[0] - e, o.rect[1] - e, o.rect[2] + e, o.rect[3] + e)))
         try:
             eb = pcb.GetBoardEdgesBoundingBox()
             self.outline: Rect | None = (mm(eb.GetLeft()) + 0.3, mm(eb.GetTop()) + 0.3,
@@ -297,7 +303,9 @@ def tune_lengths(pcb_path: str, board: Any, *, clearance: float = 0.2, verify: b
                 logger.warning("Length tuning: %s measures %.3f mm here, %.3f mm in KiCad's DRC", n,
                                net_length(cu, n).total_mm, measured[n][2])
     pcb = pcbnew.LoadBoard(str(pcb_path))
-    tr = _Tracks(pcb)
+    from openhac.compiler.hv_checks import extra_spacing_mm
+
+    tr = _Tracks(pcb, extra_spacing_mm(board, base=clearance))
 
     actions: list[str] = []
     changed = False

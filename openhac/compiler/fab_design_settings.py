@@ -224,6 +224,14 @@ def fill_copper_zones_file(pcb_path: str) -> int:
     mode = (os.environ.get("OPENHAC_ZONE_FILL") or "safe").strip().lower()
     if mode in ("0", "off", "false", "no", "skip"):
         return 0
+    try:
+        # Pours keep the clearances of the project's net classes. pcbnew's own save can leave
+        # that file Default-only, and a fill then runs copper up to nets that need more room.
+        from openhac.compiler.project_gen import restore_kicad_pro_net_settings
+
+        restore_kicad_pro_net_settings(path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("ABC-002: net classes not restored before the zone fill: %s", e)
     code = (
         "import sys\n"
         "import pcbnew\n"

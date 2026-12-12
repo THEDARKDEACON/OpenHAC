@@ -23,6 +23,7 @@ from openhac.core.physics import (
     ipc2221_width_mm,
     via_current_capacity_a,
     vias_required,
+    whole_um_up,
 )
 
 logger = logging.getLogger("openhac.pcb_physics")
@@ -118,6 +119,9 @@ _NETCLASS_THRESHOLDS: list[tuple[float, str]] = [
     (0.5, "Signal_500mA"),
     (0.0, "Signal"),
 ]
+
+# Ends the name of a net class whose clearance comes from its nets' declared voltage.
+VOLTAGE_CLASS_SUFFIX = "V_spacing"
 
 
 def _netclass_for_current(current_a: float) -> str:
@@ -403,8 +407,9 @@ def apply_physics_net_classes(pcb, board, pcbnew_mod) -> int:
 
     created: set[str] = set()
     for class_name, amps in class_max_a.items():
-        width_mm = ipc2221_width_mm(amps, temp_rise_c=10.0, thickness_oz=copper_oz)
-        clearance_mm = max(0.2, width_mm * 0.5)
+        width_mm = whole_um_up(ipc2221_width_mm(amps, temp_rise_c=10.0, thickness_oz=copper_oz))
+        # Current sets the width only; spacing comes from voltage (project_gen, per net).
+        clearance_mm = 0.2
         if _ensure_netclass(
             pcb, pcbnew_mod, class_name, width_mm, clearance_mm, current_a=amps, via_floor=via_floor
         ):
@@ -826,7 +831,6 @@ def patch_dsn_ipc_widths(
     dsn_path: str | Path,
     net_widths_mm: dict[str, float],
     *,
-    clearance_factor: float = 0.5,
     min_clearance_mm: float = 0.2,
     default_width_um: int = 200,
     board=None,
@@ -862,8 +866,8 @@ def patch_dsn_ipc_widths(
     clear_um: dict[str, int] = {}
     for net, w_mm in sorted(net_widths_mm.items()):
         w = max(float(w_mm), 0.15)
-        um = int(round(w * 1000.0))
-        clr = int(round(max(min_clearance_mm, w * clearance_factor) * 1000.0))
+        um = int(round(whole_um_up(w) * 1000.0))
+        clr = int(round(min_clearance_mm * 1000.0))
         cls = f"IPC_{um}um"
         buckets.setdefault(cls, []).append(str(net))
         width_um[cls] = um
@@ -956,8 +960,9 @@ def patch_dsn_ipc_widths(
     return len(assigned)
 
 
-def fine_pitch_net_rules_from_kicad_pro(pro_path: str | Path) -> dict[str, tuple[float, float]]:
-    """net -> (track mm, clearance mm) for nets in ``*FinePitch`` classes of a .kicad_pro."""
+def own_net_rules_from_kicad_pro(pro_path: str | Path) -> dict[str, tuple[float, float]]:
+    """net -> (track mm, clearance mm) for the nets whose class the width patch cannot express:
+    ``*FinePitch`` classes, and classes spaced wider than the default because of their voltage."""
     try:
         data = json.loads(Path(pro_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -968,7 +973,10 @@ def fine_pitch_net_rules_from_kicad_pro(pro_path: str | Path) -> dict[str, tuple
     for row in ns.get("netclass_patterns") or []:
         cls = classes.get(str(row.get("netclass") or ""))
         pat = str(row.get("pattern") or "").lstrip("/")
-        if cls is None or "FinePitch" not in str(cls.get("name")) or not pat or any(ch in pat for ch in "*?[]"):
+        if cls is None or not pat or any(ch in pat for ch in "*?[]"):
+            continue
+        name = str(cls.get("name"))
+        if "FinePitch" not in name and not name.endswith(VOLTAGE_CLASS_SUFFIX):
             continue
         try:
             out[pat] = (float(cls["track_width"]), float(cls["clearance"]))
@@ -1002,8 +1010,13 @@ def patch_dsn_net_rules(dsn_path: str | Path, rules: dict[str, tuple[float, floa
     buckets: dict[tuple[int, int], list[str]] = {}
     for net, (w, c) in sorted(rules.items()):
         buckets.setdefault((int(round(w * 1000)), int(round(c * 1000))), []).append(net)
+
+    def name(w: int, c: int) -> str:
+        shared = sum(1 for other, _ in buckets if other == w) > 1
+        return f"FinePitch_{w}um_{c}um" if shared else f"FinePitch_{w}um"
+
     blocks = [
-        f"    (class FinePitch_{w}um {' '.join(nets)}\n      (rule\n        (width {w})\n"
+        f"    (class {name(w, c)} {' '.join(nets)}\n      (rule\n        (width {w})\n"
         f"        (clearance {c})\n      )\n    )"
         for (w, c), nets in sorted(buckets.items())
     ]
@@ -1012,7 +1025,7 @@ def patch_dsn_net_rules(dsn_path: str | Path, rules: dict[str, tuple[float, floa
         return 0
     text = text[:at] + "\n".join(blocks) + "\n    " + text[at:]
     path.write_text(text, encoding="utf-8")
-    logger.info("Fine pitch/DSN: %d net(s) narrowed to %s", len(rules),
+    logger.info("DSN: %d net(s) given their own width / clearance: %s", len(rules),
                 ", ".join(f"{w} um / {c} um" for (w, c) in sorted(buckets)))
     return len(rules)
 
@@ -1053,7 +1066,7 @@ def assert_dsn_netclass_widths(
                 )
             if net_widths_mm:
                 for net, w_mm in net_widths_mm.items():
-                    um = int(round(max(float(w_mm), 0.15) * 1000.0))
+                    um = int(round(whole_um_up(max(float(w_mm), 0.15)) * 1000.0))
                     marker = f"IPC_{um}um"
                     if marker not in text and um not in widths_um:
                         viols.append(

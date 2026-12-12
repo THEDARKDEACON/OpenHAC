@@ -108,6 +108,26 @@ def creepage_mm_iec60664(
     return float(d * pd_scale * mg_scale)
 
 
+# Above this a net needs creepage distance as well as clearance (the HV-003 DC limit).
+HAZARDOUS_V = 60.0
+
+
+def spacing_mm_for_voltage(voltage_v: float) -> float:
+    """Copper spacing (mm) a net at *voltage_v* needs from other nets, 0 for an unknown voltage.
+
+    Spacing follows voltage, never current: a 12 V / 10 A rail needs a wide track and
+    ordinary clearance. From :data:`HAZARDOUS_V` up it includes reinforced creepage, as
+    HV-002 does, because the neighbour may be something a person can touch.
+    """
+    v = abs(float(voltage_v))
+    if v <= 0.0:
+        return 0.0
+    need = clearance_mm_ipc2221(v)
+    if v >= HAZARDOUS_V:
+        need = max(need, creepage_mm_iec60664(v, insulation="reinforced"))
+    return round(need, 3)
+
+
 def emit_hv_clearance_rules(
     domain_pairs: list[tuple[str, str, float]],
     *,

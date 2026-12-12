@@ -970,9 +970,9 @@ def export_dsn_with_ipc_widths(
             n = patch_dsn_ipc_widths(out, net_map)
             if n:
                 logger.info("IPC/DSN: patched FreeRouting widths for %d net(s).", n)
-        from openhac.compiler.pcb_physics import fine_pitch_net_rules_from_kicad_pro, patch_dsn_net_rules
+        from openhac.compiler.pcb_physics import own_net_rules_from_kicad_pro, patch_dsn_net_rules
 
-        patch_dsn_net_rules(out, fine_pitch_net_rules_from_kicad_pro(pcb.with_suffix(".kicad_pro")))
+        patch_dsn_net_rules(out, own_net_rules_from_kicad_pro(pcb.with_suffix(".kicad_pro")))
         mark_plane_layers_power(out)
         keep_fixed_copper_clear(out)
 

@@ -44,6 +44,16 @@ def ipc2221_width_mm(
     return float(max(width_mm, min_width_mm))
 
 
+def whole_um_up(width_mm: float) -> float:
+    """*width_mm* rounded up to a whole micrometre.
+
+    Net classes, DRC rules and the router's DSN each wrote a class width with their own
+    rounding: DRC then asked for 0.5255 mm of a track FreeRouting had been told to draw
+    0.525 mm wide. Rounding up keeps the width at or above what the current needs.
+    """
+    return math.ceil(float(width_mm) * 1000.0 - 1e-6) / 1000.0
+
+
 # Deprecated alias — prefer :func:`ipc2221_width_mm`.
 calculate_trace_width_ipc2152 = ipc2221_width_mm
 

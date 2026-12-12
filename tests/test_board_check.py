@@ -49,6 +49,21 @@ def test_clean_unchecked_and_absent_boards_read_differently():
         False, "Files written, but the board is NOT ready to make: 2 parts not placed.")
 
 
+def test_a_count_at_kicads_limit_is_reported_as_a_minimum():
+    many = {"violations": [_v("clearance", "Track [A]", "Zone [B]", text="actual 0.1 mm")] * 499 + [_v("track_width", "Track [A]")]}
+    s = summarise(many)
+    assert "at least 500 other DRC errors" in closing_message(s)[1]
+    assert detail_lines(s)[0] == "other DRC errors: clearance 499 or more, track_width 1"
+    few = summarise({"violations": many["violations"][1:]})
+    assert ": 499 other DRC errors" in closing_message(few)[1] and "or more" not in detail_lines(few)[0]
+
+
+def test_a_clean_high_voltage_board_still_asks_for_its_spacing_to_be_checked():
+    ok, text = closing_message({**summarise({}), "high_voltage_v": 325.0})
+    assert ok and "325 V" in text and "qualified engineer" in text
+    assert "qualified engineer" not in closing_message(summarise({}))[1]
+
+
 def test_phase_reports_without_failing_the_compile(tmp_path, monkeypatch):
     import openhac.compiler.length_tune as lt
     from openhac.compiler import compile_manifest, compile_pipeline as cp

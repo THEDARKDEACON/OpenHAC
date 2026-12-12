@@ -753,6 +753,11 @@ def phase_board_check(state: CompileState) -> None:
     except Exception as e:  # noqa: BLE001 - "not checked" is itself reported, never a pass
         _note_suppressed(state, "Board check failed: %s", e)
         state.board_check = {"checked": False, "why": str(e)}
+    from openhac.compiler.hv_checks import HAZARDOUS_V, net_working_voltages
+
+    volts = max(net_working_voltages(state.board).values(), default=0.0)
+    if volts >= HAZARDOUS_V:
+        state.board_check["high_voltage_v"] = volts
     _stamp_board(state.board, "_last_board_check", dict(state.board_check))
     for line in detail_lines(state.board_check, routed=board_was_routed(state.board)):
         logger.warning("Board check: %s", line)

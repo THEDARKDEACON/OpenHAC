@@ -8,7 +8,9 @@ from openhac.core.base import OpenHaCError
 from openhac.core.safety_tables import (
     clearance_mm_ipc2221,
     creepage_mm_iec60664,
+    HAZARDOUS_V,
     emit_hv_clearance_rules,
+    spacing_mm_for_voltage,
 )
 
 logger = logging.getLogger("openhac.hv")
@@ -38,6 +40,28 @@ def _declared_voltages(board) -> dict[str, float]:
     except Exception:
         pass
     return out
+
+
+def net_working_voltages(board) -> dict[str, float]:
+    """Net -> the largest voltage between it and 0 V or a declared rail of the other sign."""
+    volts = _declared_voltages(board)
+    low, high = min([0.0, *volts.values()]), max([0.0, *volts.values()])
+    out: dict[str, float] = {}
+    for name, v in volts.items():
+        # declare_rail also records each name in lower case for look-ups; that is not a net.
+        if name == name.lower() and any(o != name and o.lower() == name for o in volts):
+            continue
+        if v:
+            out[name] = v - low if v > 0 else high - v
+    return out
+
+
+def extra_spacing_mm(board, *, base: float = 0.2) -> dict[str, float]:
+    """Net -> spacing its voltage needs beyond *base*, for the passes that place copper themselves.
+
+    Hazardous voltages only: below that the net class decides, and may be capped by fine pitch."""
+    return {net: spacing_mm_for_voltage(v) - base for net, v in net_working_voltages(board).items()
+            if v >= HAZARDOUS_V and spacing_mm_for_voltage(v) > base}
 
 
 HV_TABLE_WARNING = (
