@@ -6734,6 +6734,36 @@
         }
       ]
     },
+    "TS-1187A-B-A-B": {
+      "query": "TS-1187A-B-A-B",
+      "checked": "2026-12-13",
+      "rows": [
+        {
+          "code": "C318884",
+          "mpn": "TS-1187A-B-A-B",
+          "manufacturer": "XKB Connection",
+          "package": "SMD-4P,5.1x5.1mm",
+          "stock": 381739,
+          "basic": true
+        },
+        {
+          "code": "C9900133338",
+          "mpn": "TS-1187A-B-A-B",
+          "manufacturer": "JLCPCB Assembly",
+          "package": "SMD-4P",
+          "stock": 0,
+          "basic": false
+        },
+        {
+          "code": "C9900251063",
+          "mpn": "TS-1187A-B-A-B",
+          "manufacturer": "JLCPCB Assembly",
+          "package": "SMD-4P,5.1x5.1mm",
+          "stock": 0,
+          "basic": false
+        }
+      ]
+    },
     "USB-B1HSB6": {
       "query": "USB-B1HSB6",
       "checked": "2026-12-03",

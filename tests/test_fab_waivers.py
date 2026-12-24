@@ -160,7 +160,6 @@ def test_production_plus_handoff_raises(tmp_path: Path, monkeypatch) -> None:
         strict_footprint_pads=False,
         catalog_overlay=None,
         sync_jlc_before=False,
-        webview=False,
         schematic_strict=False,
     )
     with pytest.raises(OpenHaCError, match="FAB-060"):

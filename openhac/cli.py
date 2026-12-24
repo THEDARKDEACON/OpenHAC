@@ -464,6 +464,11 @@ def cmd_compile(args):
     elif getattr(args, "no_freerouting_gui", False):
         os.environ["OPENHAC_FREEROUTING_GUI"] = "0"
 
+    if getattr(args, "router", None):
+        os.environ["OPENHAC_ROUTER"] = str(args.router)
+    if getattr(args, "route_live", False):
+        os.environ["OPENHAC_ROUTE_LIVE"] = "1"
+
     if getattr(args, "compile_goal", None) and not getattr(args, "production", False):
         os.environ["OPENHAC_COMPILE_GOAL"] = str(getattr(args, "compile_goal"))
 
@@ -741,23 +746,6 @@ def cmd_compile(args):
             )
             logger.info("SPICE %s complete.", "sign-off" if spice_signoff else "export")
 
-        # --- Optional interactive webview ---
-        if getattr(args, "webview", False):
-            logger.warning(
-                "FAB-041: --webview is deprecated. Use `openhac preview` for KiCad SVG. "
-                "ERC stamp remains --schematic-signoff (kicad-cli sch erc)."
-            )
-            try:
-                out_dir = getattr(args, "output_dir", None) or os.path.join(
-                    os.path.dirname(os.path.abspath(args.script)), name
-                )
-                webview_path = os.path.join(out_dir, f"{name}.graph-explorer.html")
-                board.export_webview(webview_path)
-                logger.info("Webview written: %s", webview_path)
-                import webbrowser
-                webbrowser.open(f"file://{os.path.abspath(webview_path)}")
-            except Exception as e:
-                logger.warning("Webview generation failed: %s", e)
     finally:
         if _prev_skip_layout is None:
             os.environ.pop("OPENHAC_SKIP_LAYOUT", None)
@@ -986,6 +974,8 @@ def cmd_simulate(args):
         spice_islands=getattr(args, "spice_islands", None),
     )
     logger.info("Simulation complete.")
+    if getattr(args, "temp_sweep", None) or getattr(args, "monte_carlo", None):
+        _run_spice_sweeps(args, name)
     if _prev_deterministic is None:
         os.environ.pop("OPENHAC_DETERMINISTIC", None)
     else:
@@ -1004,6 +994,44 @@ def cmd_simulate(args):
             os.environ.pop(k, None)
         else:
             os.environ[k] = prev
+
+
+def _run_spice_sweeps(args, name: str) -> None:
+    """SPS-056: temperature / Monte Carlo sweeps of the deck ``simulate`` just wrote."""
+    import json
+    from pathlib import Path
+
+    from openhac.compiler.spice_sweeps import run_monte_carlo, run_temp_sweep
+    from openhac.core.base import OpenHaCError
+
+    out_dir = Path(getattr(args, "output_dir", None) or ".")
+    cir = out_dir / f"{name}.cir"
+    if not cir.is_file():
+        logger.error("No SPICE deck at %s to sweep.", cir)
+        sys.exit(2)
+    probes = list(getattr(args, "probe", None) or []) or None
+    report: dict = {"schema": "openhac.spice_sweep.v1", "deck": cir.name}
+    try:
+        if args.temp_sweep:
+            temps = [float(t) for t in str(args.temp_sweep).split(",") if t.strip()]
+            report["temperature"] = r = run_temp_sweep(cir, temps, probes=probes)
+            for p, mm in r["probe_minmax"].items():
+                logger.info("Temp sweep %s..%s C: v(%s) %.4g..%.4g V", min(temps), max(temps), p, mm["min"], mm["max"])
+        if args.monte_carlo:
+            report["monte_carlo"] = r = run_monte_carlo(cir, int(args.monte_carlo), tol_frac=float(args.mc_tol),
+                                                        seed=int(args.mc_seed), probes=probes)
+            for p, st in r["probe_stats"].items():
+                logger.info("Monte Carlo %d runs ±%.0f%% (%d parts): v(%s) %.4g..%.4g V, mean %.4g, sd %.3g",
+                            r["runs"], 100 * r["tol_frac"], r["parts_drawn"], p, st["min"], st["max"],
+                            st["mean"], st["std"])
+            if r["failed_runs"]:
+                logger.warning("Monte Carlo: %d of %d runs did not solve.", len(r["failed_runs"]), r["runs"])
+    except (ValueError, OpenHaCError) as e:
+        logger.error("SPICE sweep failed: %s", e)
+        sys.exit(2)
+    out = out_dir / f"{name}.openhac-spice-sweep.json"
+    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    logger.info("Sweep report: %s", out)
 
 
 def cmd_doctor(args):
@@ -1048,6 +1076,13 @@ def cmd_doctor(args):
     freerouting_jar = os.environ.get("FREEROUTING_JAR")
     _jars = [j.strip() for j in (freerouting_jar or "").split(os.pathsep) if j.strip()]
     freerouting_jar_exists = bool(_jars) and all(os.path.isfile(j) for j in _jars)
+    from openhac.compiler.autoroute_cli import pcbroute_binary, resolve_router
+
+    _pcbroute_path = pcbroute_binary()
+    try:
+        _router = resolve_router()
+    except Exception as _e:  # noqa: BLE001 - reported, not raised
+        _router = f"unavailable: {_e}"
 
     try:
         from openhac.database.vendor_apis import vendor_apis_configured
@@ -1101,6 +1136,8 @@ def cmd_doctor(args):
         "java_present": bool(java),
         "freerouting_jar": freerouting_jar,
         "freerouting_jar_exists": freerouting_jar_exists,
+        "pcbroute_path": _pcbroute_path,
+        "router": _router,
         "vendor_apis_configured": vendor_apis_ok,
         "vendor_api_env_present": vendor_api_env_present,
         "fp_lib_table_present": any(os.path.isfile(p) for p in fp_lib_table_candidates),
@@ -1190,8 +1227,8 @@ def cmd_doctor(args):
             if (not report["fp_lib_table_present"]) and (not fp_env_configured):
                 missing.append("fp-lib-table-or-KICAD*_FOOTPRINT_DIR")
 
-        # Routing: explicitly require java + jar.
-        if strict_routing:
+        # Routing: pcbroute, or java + a FreeRouting jar.
+        if strict_routing and _router != "pcbroute":
             if not java:
                 missing.append("java")
             if not (freerouting_jar or "").strip():
@@ -1339,6 +1376,69 @@ def cmd_export_dsn(args):
         require_dsn_widths=bool(getattr(args, "strict", False)),
     )
     logger.info("Wrote Specctra DSN with IPC netclass widths: %s", path)
+
+
+def cmd_route(args):
+    """Route an existing KiCad board with pcbroute (or FreeRouting) into a copy; optionally live.
+
+    The input board is not modified: the routed copy is ``<stem>.routed.kicad_pcb`` (or ``-o``),
+    with the project file and custom rules beside it. With pcbroute the DSN is KiCad's own export
+    (a board openhac did not compile has no openhac routing intent to add).
+    """
+    import shutil
+    import time
+    from pathlib import Path
+
+    from openhac.compiler.autoroute_cli import (
+        _export_specctra_dsn,
+        _import_specctra_ses,
+        resolve_router,
+        run_freerouting,
+        run_pcbroute,
+    )
+
+    src = Path(args.pcb).resolve()
+    if not src.is_file():
+        logger.error("No such board: %s", src)
+        sys.exit(2)
+    out = Path(args.output).resolve() if args.output else src.with_name(src.stem + ".routed.kicad_pcb")
+    if out == src:
+        logger.error("Refusing to route in place: give -o a different file")
+        sys.exit(2)
+    shutil.copy2(src, out)
+    for ext in (".kicad_pro", ".kicad_dru"):
+        if src.with_suffix(ext).is_file():
+            shutil.copy2(src.with_suffix(ext), out.with_suffix(ext))
+    router = resolve_router(args.router)
+    if getattr(args, "time_limit", None):
+        os.environ["OPENHAC_FREEROUTING_TIMEOUT_S"] = str(int(args.time_limit) + 20)
+    t0 = time.monotonic()
+    viewer_url = None
+    if router == "pcbroute":
+        dsn, ses = out.with_suffix(".dsn"), out.with_suffix(".ses")
+        _export_specctra_dsn(out, dsn)
+        rec = run_pcbroute(dsn, ses, time_limit_s=args.time_limit, live=bool(args.live))
+        viewer_url = rec.get("live_url")
+        _import_specctra_ses(out, ses)
+        s = rec.get("summary") or {}
+        print(f"pcbroute: {s.get('unrouted')} of {s.get('connections')} connections unrouted, "
+              f"{s.get('violations')} violations, {time.monotonic() - t0:.0f} s -> {out}", flush=True)
+    else:
+        if args.live:
+            logger.warning("--live needs pcbroute; FreeRouting has its own window (--freerouting-gui on compile).")
+        run_freerouting(str(out), router="freerouting")
+        print(f"FreeRouting done in {time.monotonic() - t0:.0f} s -> {out}", flush=True)
+    if args.kicad:
+        from openhac.compiler.kicad_live import spawn_kicad
+
+        spawn_kicad(out)
+    if viewer_url and not args.no_wait:
+        print(f"Live view still open at {viewer_url} (Ctrl+C to close).", flush=True)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
 
 
 def cmd_export_assembly(args):
@@ -1646,6 +1746,18 @@ def main(argv=None):
         action="store_true",
         dest="no_freerouting_gui",
         help="Force headless FreeRouting (overrides OPENHAC_FREEROUTING_GUI in .env).",
+    )
+    p_compile.add_argument(
+        "--router",
+        choices=("auto", "pcbroute", "freerouting"),
+        default=None,
+        help="Autorouter (sets OPENHAC_ROUTER). auto (default): pcbroute when installed "
+             "(scripts/install_pcbroute.sh), else FreeRouting.",
+    )
+    p_compile.add_argument(
+        "--route-live",
+        action="store_true",
+        help="Watch pcbroute route the board in a local browser page (sets OPENHAC_ROUTE_LIVE=1).",
     )
     p_compile.add_argument(
         "--compile-goal",
@@ -1989,11 +2101,6 @@ def main(argv=None):
         help="PERF-006: preview=schematic+SVG path (skip enrich/layout/route/ERC); "
         "logic=skip-layout; fabrication=full gates.",
     )
-    p_compile.add_argument(
-        "--webview",
-        action="store_true",
-        help="Deprecated (FAB-041). Cytoscape HTML explorer; prefer `openhac preview`.",
-    )
     p_compile.set_defaults(func=cmd_compile)
 
     p_preview = subparsers.add_parser(
@@ -2056,6 +2163,18 @@ def main(argv=None):
                       help="Surface heat-transfer coefficient, W/m^2K, each face (default 10: still air)")
     p_pi.add_argument("--allow-risky-parts", action="store_true", help="Allow low-confidence live/JIT part mapping")
     p_pi.set_defaults(func=cmd_power_check)
+
+    p_route = subparsers.add_parser(
+        "route", help="Route an existing KiCad board (pcbroute or FreeRouting) into a copy, optionally live")
+    p_route.add_argument("pcb", help="Input .kicad_pcb (not modified)")
+    p_route.add_argument("-o", "--output", default=None, help="Routed board (default: <stem>.routed.kicad_pcb)")
+    p_route.add_argument("--router", choices=("auto", "pcbroute", "freerouting"), default=None,
+                         help="Default: OPENHAC_ROUTER, else pcbroute when installed")
+    p_route.add_argument("--live", action="store_true", help="Watch pcbroute route in a local browser page")
+    p_route.add_argument("--time-limit", type=int, default=None, help="Seconds pcbroute may route (default: 1530)")
+    p_route.add_argument("--kicad", action="store_true", help="Open the routed board in KiCad afterwards")
+    p_route.add_argument("--no-wait", action="store_true", help="Exit when done instead of keeping the live view up")
+    p_route.set_defaults(func=cmd_route)
 
     p_si = subparsers.add_parser("si-check", help="Signal integrity and interference pre-compliance of a routed board")
     p_si.add_argument("script", help="Path to the hardware description .py file")
@@ -2151,6 +2270,28 @@ def main(argv=None):
         default=None,
         metavar="DIR",
         help="Directory of vendor .lib files (sets OPENHAC_SPICE_VENDOR_DIR for this run).",
+    )
+    p_sim.add_argument(
+        "--temp-sweep",
+        default=None,
+        metavar="T1,T2,...",
+        help="SPS-056: re-run the operating point at these temperatures (C), e.g. -40,25,85",
+    )
+    p_sim.add_argument(
+        "--monte-carlo",
+        type=int,
+        default=None,
+        metavar="N",
+        help="SPS-056: N operating points with every top-level R/C/L drawn within ±--mc-tol",
+    )
+    p_sim.add_argument("--mc-tol", type=float, default=0.05, help="Monte Carlo tolerance (fraction, default 0.05)")
+    p_sim.add_argument("--mc-seed", type=int, default=1, help="Monte Carlo seed (draws repeat exactly)")
+    p_sim.add_argument(
+        "--probe",
+        action="append",
+        default=None,
+        metavar="NET",
+        help="Net to report in a sweep (repeatable; default: the nets the deck prints)",
     )
     p_sim.add_argument(
         "--spice-island",

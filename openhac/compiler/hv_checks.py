@@ -65,9 +65,10 @@ def extra_spacing_mm(board, *, base: float = 0.2) -> dict[str, float]:
 
 
 HV_TABLE_WARNING = (
-    "L4-STD-002: creepage / clearance spacing comes from approximate tables that have not been "
-    "rebuilt from IEC 60664-1 / IPC-2221B and may be too small; have the spacing checked by a "
-    "qualified engineer before building anything above 60 Vdc / 30 Vrms"
+    "L4-STD-002: clearance comes from IPC-2221B Table 6-1 (transcribed, not checked against a copy "
+    "of the standard), creepage from IEC 60664-1 Table F.4 values that have not been checked against "
+    "the standard; neither knows your insulation class, pollution degree or altitude. Have the "
+    "spacing checked by a qualified engineer before building anything above 60 Vdc / 30 Vrms"
 )
 
 

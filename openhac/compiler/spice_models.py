@@ -51,7 +51,10 @@ _DIGITAL_CORE_NAME_MARKERS = (
     "ATMEGA",
     "ATSAMD",
 )
+_OPEN_AT_REST = {f"Switch:SW_Push{s}" for s in ("", "_45deg", "_Shielded")}
+
 _OMIT_REASON_LABEL = {
+    "open_switch": "push button (open unless pressed; open in this deck)",
     "connector_mechanical": "connector/mechanical (not a SPICE device; nets stay as nodes)",
     "digital_core": "digital core (SIM-003; not analog SPICE)",
     "out_of_island": "outside spice island",
@@ -182,6 +185,15 @@ def is_digital_core_part(part, spice_id: str | None = None) -> bool:
     return False
 
 
+def is_normally_open_button(part) -> bool:
+    """A push button conducts only while held, so at rest it is an open circuit: leaving it out of
+    the deck models it exactly. Only plain two-terminal buttons are listed: changeover and push-to-open
+    ones conduct at rest, four-pin ones join pins inside, illuminated ones hold a lamp."""
+    from openhac.schematic.util import part_kicad_symbol
+
+    return part_kicad_symbol(part) in _OPEN_AT_REST
+
+
 def spice_omit_reason(
     part,
     spice_id: str | None = None,
@@ -192,6 +204,8 @@ def spice_omit_reason(
     ref = spice_id or str(getattr(part, "refdes", None) or getattr(part, "ref", "") or "")
     if is_omitted_spice_part(part, ref):
         return "connector_mechanical"
+    if is_normally_open_button(part):
+        return "open_switch"
     if is_digital_core_part(part, ref):
         return "digital_core"
     if island_names is not None and part_module_name(part) not in island_names:

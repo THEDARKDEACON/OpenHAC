@@ -8,6 +8,9 @@ imported without pulling in the heavyweight ``Component`` / ``Module`` trees.
 class OpenHaCError(Exception):
     """Base exception for all OpenHaC errors."""
 
+    #: False when laying the board out again cannot help (the compile loop then stops at once).
+    retryable: bool = True
+
 
 class SchematicGenerationError(OpenHaCError):
     """Raised by schematic_gen.py when schematic generation fails."""

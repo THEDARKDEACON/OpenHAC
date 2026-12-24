@@ -61,7 +61,7 @@ secrets.json
 # Live preview isolate dir (`openhac preview --watch`)
 openhac-preview/
 **/openhac-preview/
-# Deprecated Cytoscape explorer (FAB-041); generated next to compile output
+# Removed Cytoscape explorer (FAB-041); old checkouts may still hold the output
 *.graph-explorer.html
 docs/graph_explorer.html
 # KiCad 8/9/10 design-rule sidecar from compile
@@ -296,6 +296,21 @@ components.txt
 # =============================================================================
 *.dsn
 *.ses
+# Per-project FreeRouting config/log/snapshots (holds a machine profile id; never commit)
+**/.openhac-freerouting/
+# pcbroute live view: events stream and board dump (also matched by *.openhac-*.json)
+*.openhac-route-events.jsonl
+# SPICE sweep decks written next to <name>.cir (also matched by *.cir)
+*.temp-sweep.cir
+*.mc.cir
+
+# =============================================================================
+# Compile output written next to an example script (examples/<name>/)
+# =============================================================================
+# KiCad 10 local history (a nested git repo per project folder)
+**/.history/
+# DOC-001 design report is compile output
+*.design-report.md
 
 # =============================================================================
 # Policy: what stays in git

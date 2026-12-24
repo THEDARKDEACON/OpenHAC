@@ -45,6 +45,9 @@ def _isolate_machine_openhac_env(request, monkeypatch, _hermetic_catalog_path):
     # so the suite queried live part APIs). Tests of the network policy delenv this.
     if request.node.get_closest_marker("network") is None:
         monkeypatch.setenv("OPENHAC_NO_NETWORK", "1")
+    # The router is chosen per test: a pcbroute in ~/.cache/openhac must not take over tests
+    # written against FreeRouting. pcbroute tests set OPENHAC_ROUTER=pcbroute themselves.
+    monkeypatch.setenv("OPENHAC_ROUTER", "freerouting")
     yield
     from openhac.core.base import Component, _SharedCatalogDb
 
@@ -114,6 +117,25 @@ def sample_component_data():
         "jlc_class": "Extended",
         "pinout_json": '[{"num": "1", "name": "~", "type": "passive"}, {"num": "2", "name": "~", "type": "passive"}]'
     }
+
+
+def pytest_configure(config):
+    """SKiDL opens ``<script>.erc`` / ``<script>.log`` in the working directory when imported
+    (``__main__``, ``conftest``, ... under pytest). Import it once from a scratch directory and
+    turn its file logging off, so test runs leave nothing in the repository."""
+    import tempfile
+
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory(prefix="openhac_skidl_") as tmp:
+        os.chdir(tmp)
+        try:
+            import skidl.logger as _skidl_logger
+
+            _skidl_logger.stop_log_file_output()
+        except Exception:
+            pass
+        finally:
+            os.chdir(cwd)
 
 
 @pytest.fixture(autouse=True)

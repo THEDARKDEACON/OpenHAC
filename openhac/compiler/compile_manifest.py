@@ -1529,6 +1529,8 @@ def write_compile_manifest(
         "omitted_footprint_refs": _omitted,
         "pcb_parity": dict(getattr(board, "_last_pcb_parity", None) or {}),
         "board_check": dict(getattr(board, "_last_board_check", None) or {}),
+        "envelope": dict(getattr(board, "_last_envelope", None) or {}),
+        "programmability": list(getattr(board, "_last_programmability", None) or []),
         "suppressed_errors": list(getattr(board, "_last_suppressed_errors", None) or []),
         "enrich_failures": _enrich_fail,
         "pad_pin_warnings": _pad_warn,

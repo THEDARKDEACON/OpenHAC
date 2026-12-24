@@ -108,9 +108,15 @@ class Esp32c3Module(Module):
         self.mcu[7] += self.sda
         self.mcu[10] += self.scl
         self.mcu[16] += self.io2
+        self.io9 = Net("IO9")
+        self.tx, self.rx = Net("UART_TX"), Net("UART_RX")
+        self.mcu[8] += self.io9
+        self.mcu[12] += self.tx  # IO21/TXD
+        self.mcu[11] += self.rx  # IO20/RXD
         self.mcu.nc_unused_pins()
         self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
         self.boot = self.declare_interface("boot", self.en, self.gnd)
+        self.prog = self.declare_interface("prog", self.tx, self.rx, self.io9, self.gnd)
         self.i2c = self.declare_interface("i2c", self.sda, self.scl, self.gnd)
         self.led_net = self.declare_interface("led", self.io2, self.gnd)
 
@@ -229,6 +235,21 @@ class I2cHeader(Module):
         self.i2c = self.declare_interface("i2c", self.sda, self.scl, self.gnd)
 
 
+class ProgrammingHeader(Module):
+    """UART download: TXD, RXD and the IO9 boot strap, which the programmer holds low at reset."""
+
+    def __init__(self) -> None:
+        super().__init__("ProgrammingHeader")
+        self.gnd, self.io9 = Net("GND"), Net("IO9")
+        self.tx, self.rx = Net("UART_TX"), Net("UART_RX")
+        self.hdr = self.add(_mk("HDR_PROG", HEADER_1x04))
+        self.hdr[1] += self.gnd
+        self.hdr[2] += self.tx
+        self.hdr[3] += self.rx
+        self.hdr[4] += self.io9
+        self.prog = self.declare_interface("prog", self.tx, self.rx, self.io9, self.gnd)
+
+
 def build_board() -> Board:
     board = Board(
         size_mm=None,
@@ -242,7 +263,8 @@ def build_board() -> Board:
     en, led = EnPullup(), StatusLed()
     bmp, bmp_c = Bmp280Chip(), BmpLocalCap()
     ee, pu, hdr = EepromChip(), I2cPullups(), I2cHeader()
-    for m in (usb, cc, ldo, ldo_c, esp, esp_c, en, led, bmp, bmp_c, ee, pu, hdr):
+    prog = ProgrammingHeader()
+    for m in (usb, cc, ldo, ldo_c, esp, esp_c, en, led, bmp, bmp_c, ee, pu, hdr, prog):
         board.add_module(m)
     usb.usb["CC1"] += cc.cc1
     usb.usb["CC2"] += cc.cc2
@@ -254,6 +276,7 @@ def build_board() -> Board:
         board.connect(ldo.pwr_out, iface)
     board.connect(esp.boot, en.boot)
     board.connect(esp.led_net, led.led_if)
+    board.connect(esp.prog, prog.prog)
     board.connect(esp.i2c, bmp.i2c)
     board.connect(esp.i2c, ee.i2c)
     board.connect(esp.i2c, pu.i2c)

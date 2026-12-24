@@ -625,13 +625,11 @@ def _net_is_no_connect_rail(net, circuit) -> bool:
             return True
     except Exception:
         pass
-    try:
-        from skidl.net import NCNet
-
-        if isinstance(net, NCNet):
-            return True
-    except Exception:
-        pass
+    # Only when the design imported SKiDL: an NCNet cannot exist otherwise, and importing SKiDL
+    # here would write its <script>.erc / <script>.log into the working directory.
+    skidl_net = sys.modules.get("skidl.net")
+    if skidl_net is not None and isinstance(net, getattr(skidl_net, "NCNet", ())):
+        return True
     return str(getattr(net, "name", "") or "") == "__NOCONNECT"
 
 
@@ -644,12 +642,8 @@ def _pin_is_no_connect(pin) -> bool:
             return True
     except Exception:
         pass
-    try:
-        from skidl.net import NCNet
-
-        return isinstance(pin.net, NCNet)
-    except Exception:
-        return False
+    skidl_net = sys.modules.get("skidl.net")  # see _net_is_no_connect_rail
+    return skidl_net is not None and isinstance(pin.net, getattr(skidl_net, "NCNet", ()))
 
 
 def _check_net_level(board):
@@ -849,12 +843,13 @@ def _erc_ir(board, cir=None):
 
 def _check_pin_type_compatibility(board, cir=None) -> None:
     """ERC-001 on the elaborated IR: driver contention and power-source-on-ground shorts."""
-    from openhac.compiler.ir_erc import multiple_source_nets, pin_type_findings
+    from openhac.compiler.ir_erc import multiple_source_nets, pin_type_findings, supply_ground_role_conflicts
 
     ir = _erc_ir(board, cir)
     for net_name, sources in multiple_source_nets(ir):
         logger.warning("Multiple power sources detected on net '%s': %s", net_name, sources)
     findings = pin_type_findings(ir)
+    findings.other.extend(supply_ground_role_conflicts(ir))
     if findings.contention:
         raise ERCDriverContentionError("ERC-001 Driver Contention Violations:\n" + "\n".join(findings.contention))
     if findings.other:

@@ -14,7 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from openhac.core.board import Board
@@ -89,6 +89,10 @@ class CompileState:
     pcb_parity: dict = field(default_factory=dict, init=False)
     #: KiCad DRC on the delivered board (``board_check.summarise``).
     board_check: dict = field(default_factory=dict, init=False)
+    #: Measured limits of the active envelope (``envelope.EnvelopeReport``).
+    envelope: Any = field(default=None, init=False)
+    #: One ``programmability.ProcessorResult`` per processor, as dicts.
+    programmability: list[dict] = field(default_factory=list, init=False)
     enrich_failures: list[dict] = field(default_factory=list, init=False)
     #: Failures a phase tolerated (see ``_note_suppressed``); reported, never silent.
     suppressed_errors: list[str] = field(default_factory=list, init=False)
@@ -385,9 +389,9 @@ def phase_post_layout_checks(state: CompileState) -> None:
         check_fp_overlap = state.compile_goal == "fabrication"
     try:
         clr_env = os.environ.get("OPENHAC_FP_OVERLAP_CLEARANCE_MM", "").strip()
-        fp_clr = float(clr_env) if clr_env else margin_mm
+        fp_clr = float(clr_env) if clr_env else 0.0  # a courtyard already includes its spacing
     except Exception:
-        fp_clr = margin_mm
+        fp_clr = 0.0
 
     viols = pcb_fit_violations_for_pcb_path(
         state.pcb_path,
@@ -594,7 +598,7 @@ def phase_verify_constraints(state: CompileState) -> None:
     """L4-VER-006: re-measure declared placement constraints on the delivered board."""
     if state.skip_layout or not Path(state.pcb_path).is_file():
         return
-    from openhac.compiler.constraint_verify import verify_constraints, write_constraints, write_report
+    from openhac.compiler.constraint_verify import PLUG_RULE, verify_constraints, write_constraints, write_report
 
     base = Path(state.pcb_path)
     cpath = base.with_name(f"{state.project_name}.openhac-constraints.json")
@@ -602,6 +606,11 @@ def phase_verify_constraints(state: CompileState) -> None:
         return
     results = verify_constraints(base, cpath)
     write_report(results, base.with_name(f"{state.project_name}.openhac-constraint-check.json"))
+    if state.board.has_waiver(PLUG_RULE):
+        for r in results:
+            if r.kind == "plug_access" and r.state == "fail":
+                r.state, r.reason = "pass", f"waived ({PLUG_RULE}): measured {r.measured}"
+                _record_used_waiver(state, PLUG_RULE, source="Board.waive", reason=f"{r.label}: {r.measured}")
     bad = [r for r in results if r.state != "pass"]
     for r in bad:
         logger.warning("Constraint %s (%s) %s: required %s, measured %s%s", r.kind, r.label, r.state,
@@ -611,7 +620,7 @@ def phase_verify_constraints(state: CompileState) -> None:
         from openhac.compiler.rule_check import DRCViolationError
 
         raise DRCViolationError(
-            "Declared constraints not met on the delivered board:\n"
+            "Placement constraints not met on the delivered board:\n"
             + "\n".join(f"  • {r.kind} {r.label}: required {r.required}, measured {r.measured or r.reason}"
                          for r in bad)
         )
@@ -729,6 +738,36 @@ def phase_kicad_pcb_drc(state: CompileState) -> None:
             _stamp_board(state.board, "_last_kicad_pcb_drc_report", str(report))
         except Exception as _exc:
             _note_suppressed(state, "phase_kicad_pcb_drc: %s", _exc)
+
+
+def phase_independent_rules(state: CompileState) -> None:
+    """L4-VER-002: the delivered copper against rules derived again from the design (currents,
+    working voltages) and the fab's minimums, not from the rule files the layout step wrote.
+    Fabrication fails on any violation; handoff reports it."""
+    if state.skip_layout or not Path(state.pcb_path).is_file() or not board_was_routed(state.board):
+        return
+    from openhac.compiler.independent_rules import check_independent_rules, describe
+
+    pcb = Path(state.pcb_path)
+    rep = check_independent_rules(pcb, state.board, pcb.with_name(f"{state.project_name}.openhac-independent-drc.json"))
+    state.fab_audit["independent_rules"] = {k: rep.get(k) for k in ("checked", "why", "by_type")}
+    if not rep.get("checked"):
+        if state.compile_goal == "fabrication":
+            from openhac.core.base import OpenHaCError
+
+            raise OpenHaCError(f"L4-VER-002: the delivered board could not be re-checked: {rep.get('why')}")
+        logger.warning("L4-VER-002: independent rule check not run: %s", rep.get("why"))
+        return
+    if not rep["violations"]:
+        logger.info("L4-VER-002: delivered copper meets the design's currents, voltages and %s minimums.",
+                    rep["rules"]["fab"]["profile"])
+        return
+    msg = describe(rep)
+    if state.compile_goal == "fabrication":
+        from openhac.compiler.rule_check import DRCViolationError
+
+        raise DRCViolationError(msg)
+    logger.warning("%s", msg)
 
 
 def board_was_routed(board: object) -> bool:
@@ -885,6 +924,74 @@ def phase_elaborate(state: CompileState) -> None:
     from openhac.compiler.elaborator import elaborate
 
     state.cir = elaborate(board=state.board)
+
+
+def _design(state: CompileState) -> CircuitIR:
+    if state.cir is None:
+        raise RuntimeError("the design graph has not been frozen yet (phase_elaborate)")
+    return state.cir
+
+
+def _settle_envelope(state: CompileState) -> None:
+    """Write the envelope report; under fabrication refuse a board beyond a limit."""
+    from openhac.compiler.envelope import OutOfEnvelopeError, refusal, write_report
+
+    rep = state.envelope
+    write_report(rep, state.output_dir, state.project_name)
+    _stamp_board(state.board, "_last_envelope", rep.as_dict())
+    recorded = {w["rule_id"] for w in state.used_waivers}
+    for r in rep.results:
+        if r.waived and r.rule not in recorded:
+            _record_used_waiver(state, r.rule, source="Board.waive", reason=r.message())
+    if not rep.broken:
+        return
+    if state.compile_goal == "fabrication":
+        raise OutOfEnvelopeError(refusal(rep))
+    for r in rep.broken:
+        logger.warning("Outside the supported range, so fabrication would refuse this board: %s", r.message())
+
+
+def phase_envelope_design(state: CompileState) -> None:
+    """L4-MEA-001 / L4-STD-006: size, voltage, current and mains, before any layout work."""
+    from openhac.compiler.envelope import check_design
+
+    state.envelope = check_design(state.board, _design(state))
+    for note in state.envelope.not_checked:
+        logger.info("Envelope: not checked: %s", note)
+    _settle_envelope(state)
+
+
+def phase_envelope_layout(state: CompileState) -> None:
+    """L4-MEA-001: density, pitch, outline and chip size on the placed board, before routing."""
+    if state.skip_layout or state.envelope is None or not Path(state.pcb_path).is_file():
+        return
+    from openhac.compiler.envelope import check_layout
+
+    check_layout(state.envelope, state.board, _design(state), state.pcb_path)
+    _settle_envelope(state)
+
+
+def phase_programmability(state: CompileState) -> None:
+    """L4-INT-002: every processor can be given its first firmware."""
+    from dataclasses import asdict
+
+    from openhac.compiler.programmability import RULE, check_processors
+    from openhac.compiler.rule_check import DRCViolationError
+
+    results = check_processors(_design(state))
+    state.programmability = [asdict(r) for r in results]
+    _stamp_board(state.board, "_last_programmability", list(state.programmability))
+    bad = [r.message() for r in results if r.state != "pass"]
+    if not bad:
+        return
+    if state.compile_goal == "fabrication":
+        if not state.board.has_waiver(RULE):
+            err = DRCViolationError("\n".join(bad) + f"\nor accept it with board.waive({RULE!r}, reason).")
+            err.retryable = False  # a wiring fault: laying the board out again cannot fix it
+            raise err
+        _record_used_waiver(state, RULE, source="Board.waive", reason="; ".join(bad))
+    for msg in bad:
+        logger.warning("%s", msg)
 
 
 def phase_erc_drc(state: CompileState) -> None:
@@ -1251,6 +1358,13 @@ def phase_autoroute(state: CompileState) -> None:
     try:
         _phase_autoroute(state)
         if pcb.is_file():
+            if state.auto_route:
+                try:
+                    from openhac.compiler.pcb_postprocess import clean_dead_ends
+
+                    clean_dead_ends(pcb)
+                except Exception as e:  # noqa: BLE001 - the DRC still reports the stub
+                    logger.warning("Dead-end track cleanup skipped: %s", e)
             try:
                 from openhac.compiler.pcb_postprocess import relieve_starved_thermals
 
@@ -1430,23 +1544,28 @@ def _phase_autoroute(state: CompileState) -> None:
         except Exception as e:  # noqa: BLE001 - FreeRouting still routes the pair
             logger.warning("Pair pre-routing skipped: %s", e)
 
-    from openhac.compiler.autoroute_cli import freerouting_jars
+    from openhac.compiler.autoroute_cli import freerouting_jars, resolve_router
 
     jars = freerouting_jars()
     attempt_no = [0]
 
     def route_once() -> str:
-        # Attempts cycle through the listed FreeRouting jars (ADR 0001); the best is kept.
+        # pcbroute when installed (OPENHAC_ROUTER=auto), else FreeRouting; FreeRouting attempts
+        # cycle through the listed jars (ADR 0001); the best is kept.
+        router = resolve_router()
         attempt_no[0] += 1
-        jar = jars[(attempt_no[0] - 1) % len(jars)] if jars else None
-        if jar and len(jars) > 1:
-            logger.info("Routing attempt %d with %s", attempt_no[0], Path(jar).name)
+        jar = None
+        if router == "freerouting":
+            jar = jars[(attempt_no[0] - 1) % len(jars)] if jars else None
+            if jar and len(jars) > 1:
+                logger.info("Routing attempt %d with %s", attempt_no[0], Path(jar).name)
         return run_freerouting(
             state.pcb_path,
             required_netclass_widths_mm=req_w,
             require_dsn_widths=require_dsn,
             no_autoroute_nets=blocked or None,
             freerouting_jar_path=jar,
+            router=router,
         )
 
     try:
@@ -1466,23 +1585,6 @@ def _phase_autoroute(state: CompileState) -> None:
             str(e).strip(),
         )
         state.board._last_autoroute_path = "unrouted"
-
-    # A* leftover is opt-in only. It is a grid maze, not a PCB router; FreeRouting
-    # owns copper. Set OPENHAC_ASTAR_LEFTOVER=1 to re-enable.
-    try:
-        if (os.environ.get("OPENHAC_ASTAR_LEFTOVER") or "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ) and Path(state.pcb_path).is_file():
-            from openhac.compiler.astar_router import route_leftover_nets
-
-            n_left = route_leftover_nets(state.pcb_path)
-            if n_left:
-                logger.info("A* leftover router added %s copper item(s).", n_left)
-    except Exception as e:
-        logger.warning("A* leftover router failed: %s", e)
 
     # ABC-002: apply deferred copper pours after tracks exist, then safe-fill.
     if (os.environ.get("OPENHAC_DEFER_COPPER_POURS") or "").strip().lower() in (
@@ -1622,6 +1724,8 @@ def _route_best_of(pcb_path, route_once) -> str:
                 best_attempt = attempt
                 shutil.copy2(pcb, best_copy)
             if best[:2] == (0, 0):
+                break
+            if label == "pcbroute":  # same DSN, same session at any thread count: no second chance
                 break
         if best_copy.is_file():
             shutil.copy2(best_copy, pcb)
@@ -1950,7 +2054,9 @@ DEFAULT_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
     phase_placement_intent,
     phase_source_parts,
     phase_elaborate,
+    phase_envelope_design,
     phase_erc_drc,
+    phase_programmability,
     phase_design_report,
     phase_pinout_coverage,
     phase_interface_validation,
@@ -1959,10 +2065,12 @@ DEFAULT_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
     phase_footprint_pin_pad,
     phase_layout,
     phase_pose_delta,
+    phase_envelope_layout,
     phase_post_layout_checks,
     phase_autoroute,
     phase_routing_metrics,
     phase_kicad_pcb_drc,
+    phase_independent_rules,
     phase_verify_constraints,
     phase_pcb_parity,
     phase_schematic,
@@ -1975,6 +2083,26 @@ DEFAULT_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
 
 # Stable ordered names for manifest / audit (STR-002 / SW-006).
 COMPILE_PIPELINE_PHASE_NAMES: tuple[str, ...] = tuple(fn.__name__ for fn in DEFAULT_COMPILE_PHASES)
+
+#: Phases that read the design only (no layout) and that the delivered-board gates depend on.
+DESIGN_STATE_PHASES: tuple[Callable[[CompileState], None], ...] = (
+    phase_propagate_currents,
+    phase_groom_metadata,
+    phase_fixup_power_flags,
+    phase_elaborate,
+)
+
+#: Gates that judge the delivered ``.kicad_pcb`` against the design, in compile order. Under
+#: fabrication each raises on a board that must not be made. The seeded-defect runner
+#: (``openhac.compiler.fault_inject``) runs exactly these on mutated boards.
+DELIVERED_BOARD_GATES: tuple[Callable[[CompileState], None], ...] = (
+    phase_routing_metrics,
+    phase_kicad_pcb_drc,
+    phase_independent_rules,
+    phase_verify_constraints,
+    phase_pcb_parity,
+    phase_board_check,
+)
 
 
 PREVIEW_COMPILE_PHASES: tuple[Callable[[CompileState], None], ...] = (
@@ -2046,7 +2174,7 @@ def run_compile_loop(
         except Exception as e:
             last_err = e
             # Repair hook (Phase-0/2 foundation): apply small, safe mutations and retry.
-            if attempt >= max_attempts:
+            if attempt >= max_attempts or not getattr(e, "retryable", True):
                 raise
             try:
                 _repair_after_failure(state, e)
@@ -2103,15 +2231,22 @@ def _reset_layout_transients_for_retry(state: CompileState) -> None:
         logger.info("Retry: cleared placement on %s module(s); autosize=%s", n, bool(getattr(state, "started_with_autosize", False)))
 
 
+RETRY_HEADROOM = 1.12  # a quarter more area
+
+
+def _parts_overlap(msg: str) -> bool:
+    return "PCB fit: footprints " in msg and " overlap" in msg
+
+
 def _repair_after_failure(state: CompileState, err: Exception) -> None:
     """Best-effort repair actions before retrying the compile loop."""
-    # Placement heuristics are cheap and safe to (re)apply.
-    try:
-        from openhac.compiler.layout_heuristics import apply_layout_heuristics
+    from openhac.core.base import AutorouterFailedError
 
-        apply_layout_heuristics(state.board)
-    except Exception as _exc:
-        _note_suppressed(state, "_repair_after_failure: %s", _exc)
+    if isinstance(err, AutorouterFailedError) and getattr(state, "started_with_autosize", False):
+        # The same board would route the same way. Its size is the compiler's to choose: allow more.
+        state.board._outline_headroom = RETRY_HEADROOM * float(getattr(state.board, "_outline_headroom", 1.0) or 1.0)
+        logger.info("Routing did not finish; laying the board out again with %.0f%% more length and width",
+                    (state.board._outline_headroom - 1) * 100)
 
     # Optional: auto-expand board outline on fit violations (useful for early iterations).
     try:
@@ -2127,7 +2262,7 @@ def _repair_after_failure(state: CompileState, err: Exception) -> None:
         if isinstance(err, DRCViolationError) and "outside Edge.Cuts" in msg:
             expand = max(expand, float(gates.get("auto_expand_board_mm", 5.0) or 5.0))
         if isinstance(err, DRCViolationError) and (
-            "footprint bboxes overlap" in msg or "overlaps keepout" in msg.lower()
+            _parts_overlap(msg) or "overlaps keepout" in msg.lower()
         ):
             # ABC-007: nudge FP gap; prefer re-autosize over locking a too-small outline.
             # Keep pack inflate stable — growing it while freezing size_mm is counterproductive.
@@ -2165,7 +2300,7 @@ def _repair_after_failure(state: CompileState, err: Exception) -> None:
 
         if expand > 0 and (
             "outside Edge.Cuts" in msg
-            or "footprint bboxes overlap" in msg
+            or _parts_overlap(msg)
             or "overlaps keepout" in msg.lower()
         ):
             w, h = getattr(state.board, "size_mm", (0.0, 0.0))

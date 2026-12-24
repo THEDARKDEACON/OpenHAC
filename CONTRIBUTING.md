@@ -42,7 +42,6 @@ openhac/
 │   ├── base.py              # Component class + backward-compat re-exports
 │   ├── board.py             # Board (top-level container, compile entry point)
 │   ├── compile_context.py   # Per-compile contextvars state
-│   ├── compile_profile.py   # Named strictness presets (dev/handoff/production/fabrication)
 │   ├── exceptions.py        # All OpenHaCError subclasses
 │   ├── interface.py         # Interface class (named signal groups)
 │   ├── module.py            # Module class (logical component groupings)
@@ -56,6 +55,8 @@ openhac/
 │   ├── rule_check.py        # ERC/DRC engine
 │   ├── schematic_gen.py     # .kicad_sch generation
 │   ├── pcb_placement.py     # Z3-based PCB placement
+│   ├── autoroute_cli.py     # DSN export, pcbroute / FreeRouting, SES import
+│   ├── route_live.py        # Live routing view (pcbroute events on 127.0.0.1)
 │   └── ...                  # Other pipeline stages
 │
 ├── database/                # SQLite catalog management
@@ -68,8 +69,7 @@ openhac/
 │   ├── erc_rules.py         # Pull-up / decoupling ERC hooks
 │   └── ...
 │
-├── cli.py                   # CLI entry point
-└── cli_env_context.py       # env_scope() context manager
+└── cli.py                   # CLI entry point
 ```
 
 ## Running Tests

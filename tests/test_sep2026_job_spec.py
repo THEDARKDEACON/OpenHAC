@@ -307,36 +307,6 @@ def test_code006_invented_pins_counted(monkeypatch):
     assert any(e.get("invented") for e in core_base._IMPLICIT_PIN_EVENTS)
 
 
-def test_code005_webview_escapes_script_in_json(tmp_path):
-    from openhac.core.board import Board
-    from openhac.core.base import Module
-    from openhac.core.part import Part, Pin
-    from openhac.core.net import Net
-    from openhac.core.compile_context import OpenHaCCompileContext, compile_context_reset, compile_context_set
-
-    board = Board(size_mm=(40, 40))
-    tok = compile_context_set(OpenHaCCompileContext(board))
-    try:
-        class M(Module):
-            def __init__(self):
-                super().__init__("M")
-                p = Part("U1", "Generic:X", {"value": "</script><b>x"}, [Pin("1", "A"), Pin("2", "B")])
-                self.components.append(p)
-                n = Net("N")
-                p["A"] += n
-                p["B"] += n
-        board.add_module(M())
-        html = tmp_path / "w.html"
-        with pytest.warns(DeprecationWarning, match="FAB-041"):
-            board.export_webview(str(html))
-        text = html.read_text(encoding="utf-8")
-        assert "</script><b>x" not in text
-        assert "\\u003c/script" in text or "\\u003c" in text
-        assert "function esc(" in text
-    finally:
-        compile_context_reset(tok)
-
-
 def test_sso012_preview_command_exists():
     from openhac.cli import cmd_preview
 

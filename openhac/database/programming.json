@@ -1,0 +1,319 @@
+{
+  "schema": "openhac.programming.v1",
+  "notes": "How each processor family gets its first firmware: the pins a programmer needs and the boot-strap levels that must hold at reset. 'names' are the pin names that serve a signal (GPIO9 also matches IO9). 'default' is the level the chip's own pull gives an unconnected strap. Every record cites the page it was read from; a processor with no record is reported as not checked, never as passing.",
+  "families": [
+    {
+      "family": "STM32",
+      "mpn": "^STM32",
+      "methods": [
+        {
+          "name": "SWD",
+          "pins": [
+            [
+              "PA13",
+              "SWDIO"
+            ],
+            [
+              "PA14",
+              "SWCLK"
+            ]
+          ],
+          "source": "ST AN4989 Rev 4, p.40, section 4.1: 'SWD is always mapped on PA13 (SWDIO) and PA14 (SWCLK)'"
+        }
+      ]
+    },
+    {
+      "family": "STM32F10x",
+      "mpn": "^STM32F10[0-3]",
+      "methods": [
+        {
+          "name": "UART bootloader",
+          "pins": [
+            [
+              "PA9"
+            ],
+            [
+              "PA10"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "BOOT0"
+              ],
+              "level": "high"
+            },
+            {
+              "names": [
+                "PB2",
+                "BOOT1"
+              ],
+              "level": "low"
+            }
+          ],
+          "source": "ST AN2606 Rev 71, p.35 Table 2 Pattern 1 and p.120 Table 46"
+        }
+      ]
+    },
+    {
+      "family": "ESP32",
+      "mpn": "^ESP32-(?!C|S|H|P)",
+      "methods": [
+        {
+          "name": "UART download",
+          "pins": [
+            [
+              "GPIO1",
+              "U0TXD",
+              "TXD0"
+            ],
+            [
+              "GPIO3",
+              "U0RXD",
+              "RXD0"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "GPIO0"
+              ],
+              "level": "low",
+              "default": "high"
+            },
+            {
+              "names": [
+                "GPIO2"
+              ],
+              "level": "low",
+              "default": "low"
+            }
+          ],
+          "source": "Espressif ESP32 Series Datasheet v5.3, p.22 Table 3-1 and p.23 Table 3-3"
+        }
+      ]
+    },
+    {
+      "family": "ESP32-C3",
+      "mpn": "^ESP32-C3",
+      "methods": [
+        {
+          "name": "UART download",
+          "pins": [
+            [
+              "GPIO21",
+              "U0TXD"
+            ],
+            [
+              "GPIO20",
+              "U0RXD"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "GPIO9"
+              ],
+              "level": "low",
+              "default": "high"
+            },
+            {
+              "names": [
+                "GPIO8"
+              ],
+              "level": "high"
+            }
+          ],
+          "source": "Espressif ESP32-C3 Series Datasheet v2.5, p.30 Table 3-1 and p.31 Table 3-3"
+        },
+        {
+          "name": "USB download",
+          "pins": [
+            [
+              "GPIO18",
+              "USB_D-"
+            ],
+            [
+              "GPIO19",
+              "USB_D+"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "GPIO9"
+              ],
+              "level": "low",
+              "default": "high"
+            },
+            {
+              "names": [
+                "GPIO8"
+              ],
+              "level": "high"
+            }
+          ],
+          "source": "Espressif ESP32-C3 Series Datasheet v2.5, p.31 Table 3-3 note 3"
+        }
+      ]
+    },
+    {
+      "family": "ESP32-S3",
+      "mpn": "^ESP32-S3",
+      "methods": [
+        {
+          "name": "UART download",
+          "pins": [
+            [
+              "GPIO43",
+              "U0TXD",
+              "TXD0"
+            ],
+            [
+              "GPIO44",
+              "U0RXD",
+              "RXD0"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "GPIO0"
+              ],
+              "level": "low",
+              "default": "high"
+            },
+            {
+              "names": [
+                "GPIO46"
+              ],
+              "level": "low",
+              "default": "low"
+            }
+          ],
+          "source": "Espressif ESP32-S3 Series Datasheet v2.2, p.32 Table 3-1 and p.33 Table 3-3"
+        },
+        {
+          "name": "USB download",
+          "pins": [
+            [
+              "GPIO19",
+              "USB_D-"
+            ],
+            [
+              "GPIO20",
+              "USB_D+"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "GPIO0"
+              ],
+              "level": "low",
+              "default": "high"
+            },
+            {
+              "names": [
+                "GPIO46"
+              ],
+              "level": "low",
+              "default": "low"
+            }
+          ],
+          "source": "Espressif ESP32-S3 Series Datasheet v2.2, p.33 Table 3-3 note 2"
+        }
+      ]
+    },
+    {
+      "family": "RP2040",
+      "mpn": "^RP2040",
+      "methods": [
+        {
+          "name": "SWD",
+          "pins": [
+            [
+              "SWDIO",
+              "SWD"
+            ],
+            [
+              "SWCLK"
+            ]
+          ],
+          "source": "Raspberry Pi RP2040 Datasheet, p.14: SWCLK and SWDIO 'can be used to download code'"
+        },
+        {
+          "name": "USB boot",
+          "pins": [
+            [
+              "USB_DP"
+            ],
+            [
+              "USB_DM"
+            ]
+          ],
+          "straps": [
+            {
+              "names": [
+                "QSPI_SS",
+                "QSPI_CS"
+              ],
+              "level": "low",
+              "default": "high"
+            }
+          ],
+          "source": "Raspberry Pi RP2040 Datasheet, p.132: the boot ROM skips flash boot when the SPI CS pin is tied low"
+        }
+      ]
+    },
+    {
+      "family": "ATmega328P",
+      "mpn": "^ATMEGA328",
+      "methods": [
+        {
+          "name": "ISP",
+          "pins": [
+            [
+              "PB3"
+            ],
+            [
+              "PB4"
+            ],
+            [
+              "PB5"
+            ],
+            [
+              "PC6",
+              "RESET"
+            ]
+          ],
+          "source": "Atmel 7810D ATmega328P datasheet, p.254 section 27.8 and Table 27-15"
+        }
+      ]
+    },
+    {
+      "family": "ATmega8U2/16U2/32U2",
+      "mpn": "^ATMEGA(8|16|32)U2",
+      "methods": [
+        {
+          "name": "ISP",
+          "pins": [
+            [
+              "PB1"
+            ],
+            [
+              "PB2"
+            ],
+            [
+              "PB3"
+            ],
+            [
+              "RESET"
+            ]
+          ],
+          "source": "Atmel 7799E ATmega8U2/16U2/32U2 datasheet, p.259 section 25.8 and Table 25-14"
+        }
+      ]
+    }
+  ]
+}

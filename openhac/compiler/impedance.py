@@ -192,7 +192,12 @@ def gcpw_z0(w_mm: float, gap_mm: float, sub: Substrate) -> float:
 
 
 def diff_microstrip_zdiff(w_mm: float, gap_mm: float, sub: Substrate) -> float:
-    """Edge-coupled microstrip differential impedance (Ω), IPC-2141A approximation."""
+    """Edge-coupled microstrip differential impedance (Ω), IPC-2141A closed form.
+
+    Against a 2-D field solve (``scripts/physics_crosscheck.py``): −3 % to +10 % for
+    ``w ≥ h`` and ``gap ≥ h``, but it overstates Zdiff by up to +50 % for narrow or tightly
+    coupled pairs (``w < h`` or ``gap < h/2``). The compile sizes pairs with the field solve
+    (:func:`size_pair_on_stackup`); use this only as a quick estimate."""
     return 2.0 * microstrip_z0(w_mm, sub) * (1.0 - 0.48 * math.exp(-0.96 * gap_mm / sub.h_mm))
 
 
@@ -283,7 +288,11 @@ def solve_diff_pair_mm(
     *,
     gap_ratio: float = 1.0,
 ) -> dict[str, float | str]:
-    """Edge-coupled microstrip width for *zdiff* with ``gap = gap_ratio · width``."""
+    """Edge-coupled microstrip width for *zdiff* with ``gap = gap_ratio · width``, from the
+    IPC-2141A closed form (see :func:`diff_microstrip_zdiff` for its error band).
+    ``in_validated_range`` is false when the result has ``w < h`` or ``gap < h``, where the
+    closed form overstates Zdiff by more than 10 %; size such pairs with
+    :func:`size_pair_on_stackup` instead."""
     sub = substrate or Substrate()
     ratio = float(gap_ratio)
     w = _solve_monotonic(
@@ -294,12 +303,19 @@ def solve_diff_pair_mm(
         what="diff pair",
     )
     gap = ratio * w
+    in_range = w >= sub.h_mm and gap >= sub.h_mm
+    if not in_range:
+        logger.warning("solve_diff_pair_mm: w=%.3f mm, gap=%.3f mm on h=%.3f mm is outside the range where the "
+                       "IPC-2141A closed form is within 10 %% of a field solve; use size_pair_on_stackup.",
+                       w, gap, sub.h_mm)
     return {
         "width_mm": w,
         "gap_mm": gap,
         "zdiff_ohm": diff_microstrip_zdiff(w, gap, sub),
         "z0_single_ohm": microstrip_z0(w, sub),
-        "model": "IPC-2141A edge-coupled microstrip (approx. ±10%)",
+        "model": ("IPC-2141A edge-coupled microstrip (-3 % to +10 % of a 2-D field solve for w >= h and gap >= h; "
+                  "up to +50 % outside)"),
+        "in_validated_range": in_range,
     }
 
 

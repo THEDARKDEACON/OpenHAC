@@ -22,12 +22,12 @@ def reset_preview_runtime() -> None:
     from openhac.core.circuit import reset_default_circuit
 
     reset_default_circuit()
-    try:
-        import skidl
-
-        skidl.reset()
-    except Exception:
-        pass
+    skidl = sys.modules.get("skidl")  # reset only if the script used it: importing it writes log files
+    if skidl is not None:
+        try:
+            skidl.reset()
+        except Exception:
+            pass
     sys.modules.pop("__user_board__", None)
 
 

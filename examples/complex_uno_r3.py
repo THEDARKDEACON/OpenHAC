@@ -375,7 +375,7 @@ def build_board() -> Board:
         size_mm=(68.58, 53.34),
         layers=2,
         compile_goal="handoff",
-        declared_supply_voltages_v={"VIN": 12.0, "5V": 5.0, "3V3": 3.3, "USBVCC": 5.0},
+        declared_supply_voltages_v={"VIN": 12.0, "5V": 5.0, "3V3": 3.3, "USBVCC": 5.0, "USB_VBUS": 5.0, "VIN_HALF": 6.0},
     )
     dc, r5, r3, sel = DcInput(), Reg5V(), Reg3V3(), PowerSelect()
     usb, bridge, mcu = UsbPort(), UsbBridge(), McuCore()
@@ -398,6 +398,8 @@ def build_board() -> Board:
     board.set_net_current("5V", 0.8, note="both MCUs, LEDs, shield 5 V pin")
     board.set_net_current("USBVCC", 0.5, note="USB 2.0 limit, polyfuse 500 mA hold")
     board.set_net_current("3V3", 0.15, note="LP2985 limit")
+    board.set_net_current("USB_VBUS", 0.5, note="USB 2.0 limit, ahead of the polyfuse")
+    board.set_net_current("VIN_HALF", 0.001, note="10k/10k divider into the comparator")
 
     # ATmega16U2: USB 2.0 full speed.
     board.declare_diff_pair(usb.dp, usb.dm, zdiff=90.0, length_match_mm=1.0, name="USB", standard="usb2-fs")

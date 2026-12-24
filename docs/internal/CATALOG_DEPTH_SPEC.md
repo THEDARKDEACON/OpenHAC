@@ -242,7 +242,7 @@ Leverage [`openhac/database/sync_jlc.py`](../../openhac/database/sync_jlc.py) (`
 
 ## B. 3D as a catalog field — 3D-001…006
 
-Leverage `model_3d_url` / `model_3d_local` (schema v9), [`easyeda_integration.py`](../../openhac/database/easyeda_integration.py), [`threed_downloader.py`](../../openhac/database/threed_downloader.py), [3D_MODELS_AND_FOOTPRINTS.md](../3D_MODELS_AND_FOOTPRINTS.md).
+Leverage `model_3d_url` / `model_3d_local` (schema v9), [`easyeda_integration.py`](../../openhac/database/easyeda_integration.py), [3D_MODELS_AND_FOOTPRINTS.md](../3D_MODELS_AND_FOOTPRINTS.md).
 
 ### 3D-001 — Provenance columns
 

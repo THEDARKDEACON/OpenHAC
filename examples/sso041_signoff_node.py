@@ -155,6 +155,7 @@ def build_board() -> Board:
     board.connect(rails.pwr, a.pwr)
     board.connect(rails.pwr, b.pwr)
     board.connect(rails.pwr, led.pwr)
+    board.set_net_current("3V3", 0.05, note="two pull-ups and one LED")
     return board
 
 

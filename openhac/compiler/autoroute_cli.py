@@ -4,8 +4,9 @@ Autorouter integration for OpenHaC.
 Workflow:
   1. Export DSN: ``kicad-cli pcb export-dsn`` (KiCad 8) or ``pcbnew.ExportSpecctraDSN`` (KiCad 9+)
      (also used by ``--no-route`` so Specctra DSN exists without FreeRouting)
-  2. Resolve FreeRouting jar path (parameter → FREEROUTING_JAR env var → error)
-  3. Invoke FreeRouting jar, streaming stdout/stderr in real time + heartbeats
+  2. Choose the router (``resolve_router``): pcbroute when installed, else FreeRouting
+     (jar path: parameter → FREEROUTING_JAR env var → error)
+  3. Invoke it, streaming stdout/stderr in real time (FreeRouting also gets heartbeats)
   4. Import SES: ``kicad-cli pcb import-ses`` or ``pcbnew.ImportSpecctraSES`` + save
 """
 
@@ -17,7 +18,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -133,17 +133,6 @@ def _resolve_freerouting_backend(freerouting_jar_path: str | None) -> tuple[str,
         if p:
             return ("cli", [p])
 
-    # Freerouting API client (freerouting-client package). This is not a local CLI.
-    api_key = (os.environ.get("OPENHAC_FREEROUTING_API_KEY") or "").strip()
-    if api_key:
-        try:
-            import freerouting  # type: ignore
-            _ = freerouting.FreeroutingClient
-            return ("api", api_key)
-        except Exception:
-            # If the package isn't importable, fall through to jar resolution.
-            pass
-
     jar = (freerouting_jar_path or "").strip() or next(iter(freerouting_jars()), "")
     if jar:
         return ("jar", jar)
@@ -152,8 +141,7 @@ def _resolve_freerouting_backend(freerouting_jar_path: str | None) -> tuple[str,
         "FreeRouting backend not found. Set FREEROUTING_JAR to a freerouting.jar, "
         "or install a CLI wrapper on PATH (freeroute-cli/freeroute), "
         "or set OPENHAC_FREEROUTING_CMD to an argv template with {dsn} and {ses} "
-        "(JSON list or space-separated; no shell), "
-        "or set OPENHAC_FREEROUTING_API_KEY to use freerouting-client (cloud API)."
+        "(JSON list or space-separated; no shell)."
     )
 
 
@@ -306,20 +294,6 @@ def _freerouting_argv(
     return argv
 
 
-_UNROUTED_RE = re.compile(r"\((\d+)\s+unrouted\)", re.IGNORECASE)
-
-
-def parse_freerouting_unrouted(line: str) -> int | None:
-    """Parse ``(N unrouted)`` from a FreeRouting pass log line."""
-    m = _UNROUTED_RE.search(line or "")
-    if not m:
-        return None
-    try:
-        return int(m.group(1))
-    except Exception:
-        return None
-
-
 def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
     raw = (os.environ.get(name) or "").strip()
     if not raw:
@@ -339,20 +313,6 @@ def _freerouting_max_passes() -> int:
 
 def _freerouting_max_threads() -> int:
     return _env_int("OPENHAC_FREEROUTING_MAX_THREADS", 4, lo=1, hi=64)
-
-
-def _freerouting_plateau_passes() -> int:
-    """Stop after this many pass logs without beating best unrouted (0 = off).
-
-    Default is off: FreeRouting 2.1 only writes SES on a clean finish, so a
-    plateau SIGINT discards every track. Pass limits go through
-    ``FREEROUTING__ROUTER__STOP_PASS_NO`` instead (``-mp`` sets ``maxPasses``,
-    which the headless batch loop does not read). GUI mode never plateau-kills
-    the Java window.
-    """
-    if _freerouting_gui_enabled():
-        return 0
-    return _env_int("OPENHAC_FREEROUTING_PLATEAU_PASSES", 0, lo=0, hi=200)
 
 
 def _freerouting_disable_optimizer() -> bool:
@@ -413,73 +373,6 @@ def _freerouting_child_env(user_dir: Path) -> dict[str, str]:
     return env
 
 
-def _freerouting_ses_wait_s() -> float:
-    """Seconds to wait after SIGINT for FreeRouting to flush ``-do`` SES."""
-    v = (os.environ.get("OPENHAC_FREEROUTING_SES_WAIT_S") or "").strip().lower()
-    if not v:
-        return 20.0
-    if v in ("0", "off", "none"):
-        return 0.0
-    try:
-        return max(0.0, float(v))
-    except ValueError:
-        return 20.0
-
-
-def _ses_ready(ses_path: Path) -> bool:
-    try:
-        return ses_path.is_file() and ses_path.stat().st_size > 64
-    except OSError:
-        return False
-
-
-def _stop_java_for_ses(proc: subprocess.Popen, ses_path: Path) -> None:
-    """Ask FreeRouting to exit so it can write ``-do`` SES, then escalate.
-
-    2.1.0 only writes SES on a clean autorouter finish. SIGINT/SIGTERM give
-    shutdown hooks a chance; SIGKILL (the old plateau path) discards the board.
-    """
-    wait_s = _freerouting_ses_wait_s()
-    try:
-        proc.send_signal(signal.SIGINT)
-    except Exception:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-    deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            break
-        if _ses_ready(ses_path):
-            logger.info(
-                "FreeRouting SES appeared after interrupt (%s bytes); waiting for exit.",
-                ses_path.stat().st_size,
-            )
-            break
-        time.sleep(0.3)
-    if proc.poll() is None:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=15)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-    if proc.poll() is None:
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
-
 def _freerouting_xmx() -> str | None:
     v = (os.environ.get("OPENHAC_FREEROUTING_XMX") or "8g").strip()
     if not v or v.lower() in ("0", "off", "none", "unlimited"):
@@ -533,36 +426,17 @@ def _run_freerouting_subprocess(
     progress until exit — dense boards look stalled. This streams both pipes on
     reader threads and emits elapsed-time heartbeats while the child is quiet.
 
-    Returns ``(returncode, stdout_text, stderr_text, elapsed_s, meta)``.
-    ``meta`` includes ``plateau`` when the process was stopped because unrouted
-    count stopped improving.
+    Returns ``(returncode, stdout_text, stderr_text, elapsed_s, meta)``; ``meta`` is kept for
+    the routing run record (empty since the plateau stop was removed: FreeRouting's own
+    ``--router.job_timeout`` ends a run and keeps its best board).
     """
     stream_level = _freerouting_stream_log_level()
     heartbeat_s = _freerouting_heartbeat_s()
-    plateau_n = _freerouting_plateau_passes()
     t0 = time.monotonic()
     out_chunks: list[str] = []
     err_chunks: list[str] = []
     lock = threading.Lock()
     last_activity = [t0]  # mutable box for reader threads
-    progress: dict = {"best": None, "stale": 0, "stop": False, "plateau": False}
-
-    def _note_unrouted(line: str) -> None:
-        if plateau_n <= 0:
-            return
-        u = parse_freerouting_unrouted(line)
-        if u is None:
-            return
-        with lock:
-            best = progress["best"]
-            if best is None or u < int(best):
-                progress["best"] = u
-                progress["stale"] = 0
-            else:
-                progress["stale"] = int(progress["stale"]) + 1
-            if int(progress["stale"]) >= plateau_n and int(progress["best"] or 0) > 0:
-                progress["stop"] = True
-                progress["plateau"] = True
 
     def _pump(stream, *, label: str, sink: list[str]) -> None:
         try:
@@ -575,8 +449,6 @@ def _run_freerouting_subprocess(
                     last_activity[0] = time.monotonic()
                 if line.strip():
                     logger.log(stream_level, "FreeRouting %s: %s", label, line)
-                if label == "stdout":
-                    _note_unrouted(line)
         finally:
             try:
                 stream.close()
@@ -619,16 +491,6 @@ def _run_freerouting_subprocess(
                     break
                 now = time.monotonic()
                 elapsed = now - t0
-                with lock:
-                    want_stop = bool(progress["stop"])
-                if want_stop:
-                    logger.warning(
-                        "FreeRouting plateau: unrouted stuck at %s for %s pass logs; stopping Java.",
-                        progress.get("best"),
-                        plateau_n,
-                    )
-                    _stop_java_for_ses(proc, ses_path)
-                    break
                 if timeout_s is not None and elapsed >= timeout_s:
                     try:
                         proc.kill()
@@ -666,9 +528,6 @@ def _run_freerouting_subprocess(
                     while time.monotonic() < deadline:
                         if proc.poll() is not None:
                             break
-                        with lock:
-                            if progress["stop"]:
-                                break
                         if timeout_s is not None and (time.monotonic() - t0) >= timeout_s:
                             break
                         time.sleep(_sleep_slice(deadline, time.monotonic()))
@@ -687,10 +546,7 @@ def _run_freerouting_subprocess(
         t_err.join(timeout=30)
         rc = int(proc.returncode if proc.returncode is not None else -1)
         elapsed = time.monotonic() - t0
-        meta = {
-            "plateau": bool(progress.get("plateau")),
-            "best_unrouted": progress.get("best"),
-        }
+        meta: dict = {}
         return rc, "".join(out_chunks), "".join(err_chunks), elapsed, meta
 
 
@@ -1028,7 +884,7 @@ def routing_run_record(backend_kind: str, backend_val, log_text: str, elapsed_s:
 
     FreeRouting 2.2.x seeds its own random sources (batch net order ``Random(0)``, maze search
     from the rip-up cost, triangulation); the remaining variation is the multi-threaded optimizer
-    (off by default here), a plateau stop, and the wall-clock job timeout, which cuts at a point
+    (off by default here) and the wall-clock job timeout, which cuts at a point
     that depends on machine speed. A run is reproducible when none of those applied."""
     import hashlib
     import re as _re
@@ -1038,15 +894,12 @@ def routing_run_record(backend_kind: str, backend_val, log_text: str, elapsed_s:
     version = m.group(1) if m else None
     timeout_hit = "completed with timeout" in (log_text or "")
     optimizer = not _freerouting_disable_optimizer()
-    plateau = bool(meta.get("plateau"))
     seeded = bool(version) and tuple(int(x) for x in version.split(".")[:2]) >= (2, 2)
     reasons = []
     if not seeded:
         reasons.append(f"FreeRouting {version or 'build unknown'}: reproducibility measured on 2.2.x only")
     if optimizer:
         reasons.append("optimizer enabled (multi-threaded, unseeded shuffle)")
-    if plateau:
-        reasons.append("stopped on plateau (signal timing)")
     if timeout_hit:
         reasons.append("job timeout reached (depends on machine speed)")
     wiring = ""
@@ -1054,7 +907,7 @@ def routing_run_record(backend_kind: str, backend_val, log_text: str, elapsed_s:
         t = ses_path.read_text(encoding="utf-8", errors="replace")
         wiring = t[t.find("(network_out"):] if "(network_out" in t else ""
     return {"schema": "openhac.routing_run.v1", "backend": backend_kind, "freerouting_version": version,
-            "max_threads": _freerouting_max_threads(), "optimizer_enabled": optimizer, "plateau_stop": plateau,
+            "max_threads": _freerouting_max_threads(), "optimizer_enabled": optimizer,
             "job_timeout_hit": timeout_hit, "elapsed_s": round(float(elapsed_s), 1),
             "reproducible": not reasons, "not_reproducible_because": reasons,
             "wiring_sha1": hashlib.sha1(wiring.encode()).hexdigest() if wiring else None}
@@ -1073,6 +926,192 @@ def _write_routing_run_record(pcb: Path, backend_kind, backend_val, log_text, el
         logger.debug("routing run record skipped: %s", e)
 
 
+# --- pcbroute --------------------------------------------------------------------------------
+# A grid router (negotiated congestion) that reads the same DSN and writes the same SES as
+# FreeRouting. Benchmark 2026-12-24 (KiCad demo boards, 15 min each): CM5 6-layer 90.9 % routed in
+# 13 s with no new DRC errors (FreeRouting 94.1 % in 15 min, 78 errors); Jetson Thor 10-layer
+# 86.5 % (FreeRouting 7.2 %). Install: scripts/install_pcbroute.sh.
+
+def pcbroute_binary() -> str | None:
+    """``OPENHAC_PCBROUTE_BIN``, else ``pcbroute`` on PATH, else the install script's cache copy."""
+    env = (os.environ.get("OPENHAC_PCBROUTE_BIN") or "").strip()
+    if env:
+        return env if Path(env).is_file() else None
+    found = shutil.which("pcbroute")
+    if found:
+        return found
+    cache = Path(os.environ.get("OPENHAC_CACHE_DIR") or Path.home() / ".cache/openhac") / "pcbroute/pcbroute"
+    return str(cache) if cache.is_file() else None
+
+
+def resolve_router(router: str | None = None, freerouting_jar_path: str | None = None) -> str:
+    """``pcbroute`` or ``freerouting``.
+
+    *router* (or ``OPENHAC_ROUTER``): ``pcbroute``, ``freerouting`` or ``auto`` (default). ``auto``
+    is pcbroute when it is installed, else FreeRouting; an explicit FreeRouting jar argument means
+    FreeRouting. ``pcbroute`` without a binary raises :class:`FreeRoutingNotFoundError` (the same
+    "no router" error the fabrication gate already handles).
+    """
+    choice = (router or os.environ.get("OPENHAC_ROUTER") or "auto").strip().lower()
+    if choice in ("freerouting", "fr"):
+        return "freerouting"
+    if choice == "pcbroute":
+        if not pcbroute_binary():
+            raise FreeRoutingNotFoundError(
+                "OPENHAC_ROUTER=pcbroute but pcbroute was not found: run scripts/install_pcbroute.sh "
+                "or set OPENHAC_PCBROUTE_BIN.")
+        return "pcbroute"
+    if choice != "auto":
+        raise AutorouterFailedError(f"OPENHAC_ROUTER={choice!r}: expected pcbroute, freerouting or auto")
+    if (freerouting_jar_path or "").strip():
+        return "freerouting"
+    return "pcbroute" if pcbroute_binary() else "freerouting"
+
+
+def router_time_limit_s() -> int | None:
+    """pcbroute's own ``--time-limit``: inside the hard kill, as FreeRouting's job timeout is.
+
+    The same ``OPENHAC_FREEROUTING_TIMEOUT_S`` budget applies to both routers (default 1800 s).
+    At its limit pcbroute stops negotiating and writes a legal, possibly incomplete, session.
+    FreeRouting's GUI exemption (no timeout while its window is open) does not apply: pcbroute
+    has no window, and with ``OPENHAC_FREEROUTING_GUI=1`` in a .env it used to run unbounded.
+    """
+    raw = (os.environ.get("OPENHAC_FREEROUTING_TIMEOUT_S") or "").strip().lower()
+    total = 1800.0 if not raw else _freerouting_subprocess_timeout()
+    if total is None:
+        return None
+    return int(max(10.0, min(total * 0.85, total - 20.0)))
+
+
+def pcbroute_argv(binary: str, dsn_path: Path, ses_path: Path, *, time_limit_s: int | None = None,
+                  events_path: Path | None = None) -> list[str]:
+    """pcbroute command line. Plane mode ``refill`` (inner pours behave as KiCad refills them) is
+    the default: with ``reserve`` each pour owns its layer area and the CM5 benchmark board routed
+    18.6 % instead of 90.9 %. ``OPENHAC_PCBROUTE_PLANE_MODE`` and ``OPENHAC_PCBROUTE_ARGS`` override."""
+    plane = (os.environ.get("OPENHAC_PCBROUTE_PLANE_MODE") or "refill").strip()
+    argv = [binary, "-de", str(dsn_path), "-do", str(ses_path), "--plane-mode", plane]
+    if time_limit_s:
+        argv += ["--time-limit", str(int(time_limit_s))]
+    if events_path is not None:
+        argv += ["--events", str(events_path)]
+    argv += shlex.split(os.environ.get("OPENHAC_PCBROUTE_ARGS") or "")
+    return argv
+
+
+_PCBROUTE_SUMMARY_RE = re.compile(
+    r"pcbroute: (\d+) nets, (\d+) connections, (\d+) unrouted, (\d+) rounds, (\d+) violations")
+
+
+def parse_pcbroute_summary(text: str) -> dict | None:
+    """The one summary line pcbroute writes to stderr at the end, or None."""
+    m = None
+    for m in _PCBROUTE_SUMMARY_RE.finditer(text or ""):
+        pass
+    if m is None:
+        return None
+    nets, conns, unrouted, rounds, violations = map(int, m.groups())
+    return {"nets": nets, "connections": conns, "unrouted": unrouted, "rounds": rounds,
+            "violations": violations}
+
+
+def pcbroute_run_record(binary: str, argv: list[str], log_text: str, elapsed_s: float, ses_path: Path) -> dict:
+    """Whether a pcbroute run is reproducible (L4-RTE-008), in the FreeRouting record's schema.
+
+    pcbroute commits nets in a fixed order, so any thread count gives the same session. What still
+    varies: its ``--time-limit`` (where the cut falls depends on machine speed) and ``--gpu-nowait``.
+    """
+    import hashlib
+
+    commit_file = Path(binary).resolve().parent.parent / "pcbroute.commit"
+    commit = commit_file.read_text().strip() if commit_file.is_file() else None
+    reasons = []
+    if "time limit reached" in (log_text or ""):
+        reasons.append("time limit reached (depends on machine speed)")
+    if "--gpu-nowait" in argv:
+        reasons.append("--gpu-nowait (GPU timing decides which search wins)")
+    wiring = ""
+    if ses_path.is_file():
+        t = ses_path.read_text(encoding="utf-8", errors="replace")
+        wiring = t[t.find("(network_out"):] if "(network_out" in t else ""
+    return {"schema": "openhac.routing_run.v1", "backend": "pcbroute", "pcbroute_commit": commit,
+            "argv": [Path(argv[0]).name, *argv[1:]], "summary": parse_pcbroute_summary(log_text),
+            "elapsed_s": round(float(elapsed_s), 1), "reproducible": not reasons,
+            "not_reproducible_because": reasons,
+            "wiring_sha1": hashlib.sha1(wiring.encode()).hexdigest() if wiring else None}
+
+
+def route_live_enabled() -> bool:
+    """``OPENHAC_ROUTE_LIVE=1`` (or ``--route-live``): watch pcbroute route in a browser page."""
+    return (os.environ.get("OPENHAC_ROUTE_LIVE") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def run_pcbroute(dsn_path: Path, ses_path: Path, *, binary: str | None = None,
+                 time_limit_s: int | None = None, live: bool | None = None) -> dict:
+    """Route *dsn_path* into *ses_path* with pcbroute. Returns the run record.
+
+    Raises :class:`AutorouterFailedError` when pcbroute fails or writes no session. Exit code 2
+    (its own exact clearance check found a violation) still imports: KiCad's DRC reports it.
+    """
+    binary = binary or pcbroute_binary()
+    if not binary:
+        raise FreeRoutingNotFoundError("pcbroute not found: run scripts/install_pcbroute.sh")
+    if time_limit_s is None:
+        time_limit_s = router_time_limit_s()
+    live = route_live_enabled() if live is None else live
+    ses_path.unlink(missing_ok=True)
+    viewer = None
+    events = None
+    if live:
+        from openhac.compiler.route_live import start_route_live
+
+        events = dsn_path.with_suffix(".openhac-route-events.jsonl")
+        viewer = start_route_live(binary, dsn_path, events)
+    argv = pcbroute_argv(binary, dsn_path, ses_path, time_limit_s=time_limit_s, events_path=events)
+    hard_kill = (time_limit_s + 300) if time_limit_s else None  # it stops itself at the limit
+    logger.info("Starting pcbroute: %s", " ".join(argv))
+    lines: list[str] = []
+    t0 = time.monotonic()
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1) as proc:
+        assert proc.stdout is not None
+
+        def _pump() -> None:
+            for raw in iter(proc.stdout.readline, ""):
+                lines.append(raw)
+                line = raw.rstrip()
+                # per-connection "unrouted:" lines go to debug; summaries and phases to info
+                if line:
+                    logger.log(logging.DEBUG if line.lstrip().startswith("unrouted:") else logging.INFO,
+                               "pcbroute: %s", line)
+
+        reader = threading.Thread(target=_pump, daemon=True)
+        reader.start()
+        try:
+            proc.wait(timeout=hard_kill)
+        except subprocess.TimeoutExpired as e:
+            proc.kill()
+            proc.wait()
+            reader.join(timeout=5)
+            raise AutorouterFailedError(f"pcbroute ignored its time limit and was killed after {hard_kill}s") from e
+        reader.join(timeout=30)
+    elapsed = time.monotonic() - t0
+    log_text = "".join(lines)
+    rec = pcbroute_run_record(binary, argv, log_text, elapsed, ses_path)
+    rec["exit_code"] = proc.returncode
+    if viewer is not None:
+        rec["live_url"] = viewer.url
+    if proc.returncode not in (0, 2) or not ses_path.is_file():
+        raise AutorouterFailedError(
+            f"pcbroute exited with code {proc.returncode} after {elapsed:.1f}s:\n{_tail(log_text)}")
+    s = rec.get("summary") or {}
+    if proc.returncode == 2:
+        logger.warning("pcbroute's own clearance check found violations; KiCad DRC will list them.")
+    logger.info("pcbroute finished in %.1fs: %s of %s connections unrouted, %s violations.",
+                elapsed, s.get("unrouted"), s.get("connections"), s.get("violations"))
+    if not rec["reproducible"]:
+        logger.warning("Routing not reproducible: %s", "; ".join(rec["not_reproducible_because"]))
+    return rec
+
+
 def run_freerouting(
     pcb_path: str,
     freerouting_jar_path: str | None = None,
@@ -1080,8 +1119,9 @@ def run_freerouting(
     required_netclass_widths_mm: dict[str, float] | None = None,
     require_dsn_widths: bool | None = None,
     no_autoroute_nets: list[str] | None = None,
+    router: str | None = None,
 ) -> str:
-    """Run the FreeRouting autorouter on *pcb_path*.
+    """Run the autorouter (pcbroute or FreeRouting, see :func:`resolve_router`) on *pcb_path*.
 
     Args:
         pcb_path: Path to the .kicad_pcb file to route.
@@ -1092,9 +1132,10 @@ def run_freerouting(
         require_dsn_widths: Override ``OPENHAC_REQUIRE_DSN_WIDTHS`` for hard-fail.
         no_autoroute_nets: PRO-002 locked nets — marked fixed in DSN and stripped
             from the PCB after SES import so FR still routes other nets.
+        router: ``pcbroute``, ``freerouting`` or ``auto``; default ``OPENHAC_ROUTER``.
 
     Returns:
-        ``\"freerouting\"`` on success (path label for PRO-003 manifest).
+        ``\"freerouting\"`` or ``\"pcbroute\"`` on success (path label for PRO-003 manifest).
 
     Raises:
         FreeRoutingNotFoundError: Jar path cannot be resolved (DSN is still written first).
@@ -1113,10 +1154,19 @@ def run_freerouting(
         no_autoroute_nets=blocked or None,
     )
 
+    if resolve_router(router, freerouting_jar_path) == "pcbroute":
+        rec = run_pcbroute(dsn_path, ses_path)
+        try:
+            (pcb.parent / f"{pcb.stem}.openhac-routing-run.json").write_text(
+                json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+        except OSError as e:
+            logger.debug("routing run record skipped: %s", e)
+        _import_ses_and_strip(pcb, ses_path, blocked)
+        return "pcbroute"
+
     backend_kind, backend_val = _resolve_freerouting_backend(freerouting_jar_path)
 
     # --- 9.3: Invoke FreeRouting with real-time stdout streaming ---
-    cmd = None
     if backend_kind == "jar":
         logger.info(
             "Starting FreeRouting%s: java -jar %s ...",
@@ -1127,47 +1177,10 @@ def run_freerouting(
     elif backend_kind == "cli":
         cmd = _freerouting_argv("cli", backend_val, dsn_path, ses_path)
         logger.info("Starting FreeRouting via CLI: %s ...", " ".join(cmd or []))
-    elif backend_kind == "api":
-        # Cloud API routing via freerouting-client package.
-        try:
-            import freerouting  # type: ignore
-        except Exception as e:
-            raise AutorouterFailedError(f"freerouting-client import failed: {e}") from e
-
-        base_url = (os.environ.get("OPENHAC_FREEROUTING_API_URL") or "").strip() or "https://api.freerouting.app"
-        timeout_s = _env_timeout_seconds("OPENHAC_FREEROUTING_TIMEOUT_S", 1800.0)
-        poll_s = int(_env_timeout_seconds("OPENHAC_FREEROUTING_POLL_S", 5.0))
-        try:
-            client = freerouting.FreeroutingClient(api_key=str(backend_val), base_url=base_url)
-            out = client.run_routing_job(
-                name=pcb.stem,
-                dsn_file_path=str(dsn_path),
-                settings=None,
-                poll_interval=poll_s,
-                timeout=int(timeout_s),
-            )
-            # Persist SES to expected location if API returned data.
-            try:
-                client.download_output(out.get("job_id") or out.get("id") or "", output_path=str(ses_path))
-            except Exception:
-                # Many API responses already contain base64 `data`; use the helper.
-                try:
-                    client.download_output(out.get("id") or "", output_path=str(ses_path))
-                except Exception:
-                    # If `out` has 'data', decode manually.
-                    import base64
-                    if isinstance(out, dict) and out.get("data"):
-                        Path(ses_path).write_bytes(base64.b64decode(out["data"]))
-        except Exception as e:
-            raise AutorouterFailedError(f"FreeRouting API routing failed: {e}") from e
     else:
         # User provided an argv template (JSON list or shlex tokens). No shell.
         cmd = _freerouting_argv("cmd_tpl", backend_val, dsn_path, ses_path)
         logger.info("Starting FreeRouting via OPENHAC_FREEROUTING_CMD: %s", " ".join(cmd or []))
-
-    if backend_kind == "api":
-        # Proceed to SES import step below.
-        cmd = None
 
     if cmd is not None:
         # Default timeout is 1800s (see ``_freerouting_subprocess_timeout``).
@@ -1179,43 +1192,25 @@ def run_freerouting(
             ses_path=ses_path,
             dsn_path=dsn_path,
         )
-        plateau = bool((meta or {}).get("plateau"))
-        if rc != 0 and not (plateau and ses_path.exists()):
-            if plateau:
-                logger.warning(
-                    "FreeRouting stopped on plateau after %.1fs (rc=%s, best_unrouted=%s) with no SES.",
-                    dt,
-                    rc,
-                    (meta or {}).get("best_unrouted"),
-                )
-            else:
-                raise AutorouterFailedError(
-                    f"FreeRouting exited with code {rc} after {dt:.1f}s:\n{_tail(err or out)}"
-                )
-        elif plateau:
-            logger.info(
-                "FreeRouting plateau-stop in %.1fs (rc=%s, best_unrouted=%s).",
-                dt,
-                rc,
-                (meta or {}).get("best_unrouted"),
+        if rc != 0:
+            raise AutorouterFailedError(
+                f"FreeRouting exited with code {rc} after {dt:.1f}s:\n{_tail(err or out)}"
             )
-        else:
-            logger.info("FreeRouting process finished in %.1fs (exit 0).", dt)
+        logger.info("FreeRouting process finished in %.1fs (exit 0).", dt)
         _write_routing_run_record(pcb, backend_kind, backend_val, out + err, dt, meta or {}, ses_path)
 
     # --- 9.4: Verify SES and import ---
     if not ses_path.exists():
-        if cmd is None:
-            raise AutorouterFailedError(
-                f"FreeRouting completed but no SES output was produced at {ses_path}"
-            )
-        logger.warning(
-            "No SES at %s; skipping import (leftover A* can still route the PCB).",
-            ses_path,
-        )
+        logger.warning("No SES at %s; skipping import (the board stays unrouted).", ses_path)
         return "freerouting"
 
-    logger.info(f"Importing SES {ses_path} into {pcb_path} ...")
+    _import_ses_and_strip(pcb, ses_path, blocked)
+    return "freerouting"
+
+
+def _import_ses_and_strip(pcb: Path, ses_path: Path, blocked: list[str]) -> None:
+    """Import the session into the board, then take PRO-002 locked nets' copper back out."""
+    logger.info(f"Importing SES {ses_path} into {pcb} ...")
     try:
         _import_specctra_ses(pcb, ses_path)
     except AutorouterFailedError:
@@ -1225,9 +1220,8 @@ def run_freerouting(
 
     if blocked:
         try:
-            strip_pcb_copper_on_nets(pcb_path, blocked)
+            strip_pcb_copper_on_nets(str(pcb), blocked)
         except Exception as e:
             logger.warning("PRO-002 post-SES copper strip failed: %s", e)
 
-    logger.info(f"Autorouting complete: {pcb_path}")
-    return "freerouting"
+    logger.info(f"Autorouting complete: {pcb}")

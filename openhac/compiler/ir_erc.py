@@ -81,6 +81,76 @@ def pin_type_findings(cir: CircuitIR) -> PinTypeFindings:
     return findings
 
 
+# Supply-input pin names (whole tokens). VBAT is left out on purpose: RTCs and MCUs ask for
+# an unused backup-battery pin to be grounded.
+_SUPPLY_ROLE_RE = re.compile(r"(?:[ADP]?V(?:CC|DD)[A-Z]?(?:IO)?\d*|VCCIO\d*|VDDIO\d*|VIN\d*|VS\d*|V\+)$")
+_GROUND_ROLE_RE = re.compile(r"(?:[ADP]?GND\d*|V(?:SS|EE)[A-Z]?\d*|GROUND|V-)$")
+_CONNECTOR_PREFIXES = ("J", "P", "CN", "X", "TP", "JP", "SW", "H", "MH", "FID")
+
+
+def _pin_role(pin: PinNode) -> str | None:
+    """``supply`` / ``ground`` from the pin's own name, for pins the symbol marks as power."""
+    if (pin.pin_type or "").lower() not in ("power", "power_in", "pwr", "power_input"):
+        return None
+    tokens = [t for t in re.split(r"[^A-Z0-9+\-]+", (pin.name or "").upper()) if t]
+    if not tokens:
+        return None
+    if any(_GROUND_ROLE_RE.fullmatch(t) for t in tokens):
+        return "ground"
+    if any(_SUPPLY_ROLE_RE.fullmatch(t) for t in tokens):
+        return "supply"
+    return None
+
+
+def supply_ground_role_conflicts(cir: CircuitIR) -> list[str]:
+    """ERC-001b: a part's supply-input pin and ground pin wired wrongly.
+
+    Checked per part, from its own pin names, so it does not depend on how a net is named:
+
+    * a supply pin and a ground pin of the same part on one net (the part's supply shorted);
+    * a ground pin on a net that carries a positive voltage while one of the part's supply
+      pins sits on a ground net (supply and ground swapped).
+
+    Connectors, jumpers, test points and two-pin parts are skipped: their pin names do not
+    describe what the pin must be connected to. Parts whose ground pin sits on a negative
+    rail (split-supply parts) are skipped for the second rule.
+    """
+    nets = {n.net_id: n for n in cir.nets.values()}
+    out: list[str] = []
+    for comp in cir.components.values():
+        if comp.virtual or comp.dnp or len(comp.pins) <= 2 or _ref_prefix(comp) in _CONNECTOR_PREFIXES:
+            continue
+        supply: list[tuple[str, str]] = []  # (pin number, net id)
+        ground: list[tuple[str, str]] = []
+        for num, pin in comp.pins.items():
+            role = _pin_role(pin)
+            # Pins left unconnected (SKiDL ``NC``) have no net in the IR.
+            if role and pin.connected_net_id in nets:
+                (supply if role == "supply" else ground).append((num, pin.connected_net_id))
+        if not supply or not ground:
+            continue
+        shared = {n for _p, n in supply} & {n for _p, n in ground}
+        for nid in sorted(shared):
+            name = nets[nid].name
+            sp = [f"{comp.refdes}.{p} ({comp.pins[p].name})" for p, n in supply if n == nid]
+            gp = [f"{comp.refdes}.{p} ({comp.pins[p].name})" for p, n in ground if n == nid]
+            out.append(f"ERC-001b: {comp.refdes} supply pin(s) {sp} and ground pin(s) {gp} are on the same net "
+                       f"'{name}': the part's supply is shorted.")
+        if shared:
+            continue
+        g_volts = [float(v) for _p, n in ground if (v := nets[n].voltage) is not None]
+        if any(v < 0 for v in g_volts):
+            continue
+        hot_ground = [(p, n) for p, n in ground if not nets[n].is_ground and (nets[n].voltage or 0) > 0]
+        grounded_supply = [(p, n) for p, n in supply if nets[n].is_ground]
+        if hot_ground and grounded_supply:
+            g = ", ".join(f"{comp.refdes}.{p} ({comp.pins[p].name}) on '{nets[n].name}' ({nets[n].voltage:g} V)"
+                          for p, n in hot_ground)
+            sup = ", ".join(f"{comp.refdes}.{p} ({comp.pins[p].name}) on '{nets[n].name}'" for p, n in grounded_supply)
+            out.append(f"ERC-001b: {comp.refdes} supply and ground look swapped: ground pin {g}; supply pin {sup}.")
+    return out
+
+
 def multiple_source_nets(cir: CircuitIR) -> list[tuple[str, list[str]]]:
     """Nets with more than one ``power_out`` pin (allowed, but worth a warning)."""
     out = []

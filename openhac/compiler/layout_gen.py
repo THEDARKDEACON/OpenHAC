@@ -685,33 +685,46 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
             # Part-level global placement (connectivity, rotations, connectors on the edge)
             # replaces the room-by-room shelf pack when the board has no absolute-coordinate
             # intents (keepouts, mounting holes, artwork overlay).
-            from openhac.compiler.global_place import global_place_enabled, global_place_pcb, global_place_supported
+            from openhac.compiler.global_place import (
+                global_place_enabled,
+                global_place_pcb,
+                global_place_supported,
+                place_to_fit,
+            )
 
             ok_global, why_not = global_place_supported(board, overlay)
-            if global_place_enabled() and ok_global:
-                try:
-                    gp_gap = float(os.environ.get("OPENHAC_GLOBAL_PLACE_GAP_MM") or "1.0")
-                    global_place_pcb(pcb, pcbnew, board, gap=max(0.4, gp_gap), inset=max(0.5, margin_mm),
-                                     frozen=frozen_refs)
-                except Exception as e:
-                    logger.warning("Global placement skipped (module floorplan kept): %s", e)
-            elif global_place_enabled():
+            if global_place_enabled() and not ok_global:
                 logger.info("Global placement not used: %s", why_not)
-            legalize_placed_footprints(pcb, pcbnew, board, **legal_kw)
-            # Pin-aware refinement on the legal layout: decoupling caps beside their supply
-            # pins, crystals at XIN/XOUT, small passives beside the pad they serve. Parts only
-            # take free spots, so the second legalisation just shrink-wraps the outline.
-            if (os.environ.get("OPENHAC_PCB_PIN_AFFINITY") or "1").strip().lower() not in ("0", "false", "no", "off"):
-                try:
-                    from openhac.compiler.pin_affinity import refine_pcb_pin_affinity
 
-                    stats = refine_pcb_pin_affinity(
-                        pcb, pcbnew, board, gap=max(0.4, gap_mm), frozen=frozen_refs,
-                    )
-                    if any(stats.values()):
-                        legalize_placed_footprints(pcb, pcbnew, board, **legal_kw)
-                except Exception as e:
-                    logger.warning("Pin-affinity placement skipped: %s", e)
+            def _place() -> dict[str, Any]:
+                if global_place_enabled() and ok_global:
+                    try:
+                        gp_gap = float(os.environ.get("OPENHAC_GLOBAL_PLACE_GAP_MM") or "1.0")
+                        global_place_pcb(pcb, pcbnew, board, gap=max(0.4, gp_gap), inset=max(0.5, margin_mm),
+                                         frozen=frozen_refs)
+                    except Exception as e:
+                        logger.warning("Global placement skipped (module floorplan kept): %s", e)
+                res = legalize_placed_footprints(pcb, pcbnew, board, **legal_kw)
+                # Pin-aware refinement on the legal layout: decoupling caps beside their supply
+                # pins, crystals at XIN/XOUT, small passives beside the pad they serve. Parts only
+                # take free spots, so the second legalisation just settles the outline.
+                if (os.environ.get("OPENHAC_PCB_PIN_AFFINITY") or "1").strip().lower() not in ("0", "false", "no", "off"):
+                    try:
+                        from openhac.compiler.pin_affinity import refine_pcb_pin_affinity
+
+                        stats = refine_pcb_pin_affinity(
+                            pcb, pcbnew, board, gap=max(0.4, gap_mm), frozen=frozen_refs,
+                        )
+                        if any(stats.values()):
+                            res = legalize_placed_footprints(pcb, pcbnew, board, **legal_kw)
+                    except Exception as e:
+                        logger.warning("Pin-affinity placement skipped: %s", e)
+                return res
+
+            if global_place_enabled() and ok_global:
+                place_to_fit(pcb, pcbnew, board, _place)
+            else:
+                _place()
             apply_mounting_hole_intents(pcb, board, pcbnew)
             # ABC-002: defer pours until after FreeRouting when requested so plane nets
             # get tracks (FreeRouting often skips nets that already have copper zones).
@@ -737,6 +750,13 @@ def generate_layout(netlist_path: str, output_pcb_path: str, board):
                 apply_plane_fanout(pcb, pcbnew, board)
             except Exception as e:
                 logger.warning("Plane fanout skipped: %s", e)
+            # Parts are in their final places: put their labels where they can be read.
+            try:
+                from openhac.compiler.silk_labels import place_reference_labels
+
+                place_reference_labels(pcb, pcbnew)
+            except Exception as e:
+                logger.warning("Reference labels left where the library put them: %s", e)
             # Do not clamp-to-outline after legalize: silk-inflated bboxes would
             # shove parts back together (the failure mode of the old de-overlap).
         except Exception as e:

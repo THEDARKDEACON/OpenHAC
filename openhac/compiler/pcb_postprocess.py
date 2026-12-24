@@ -13,6 +13,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from openhac.compiler.pcb_placement import resolve_pretty_directory
 
@@ -168,6 +169,48 @@ def starved_thermal_pads(drc: dict) -> list[tuple[str, str]]:
             if m and (m.group(2), m.group(1)) not in out:
                 out.append((m.group(2), m.group(1)))
     return out
+
+
+def remove_dead_end_tracks(pcb: Any, pcbnew: Any) -> int:
+    """Delete track pieces that lead nowhere, and vias left with nothing on them once those go.
+
+    A router that gives up on one path can leave the start of it behind. The stub joins nothing, so
+    taking it away cannot open a connection; it repeats because a stub may be several pieces long.
+    Locked copper is the designer's and stays. Returns the number of items deleted."""
+    removed = 0
+    ends: set[tuple[int, int]] = set()
+    while True:
+        pcb.BuildConnectivity()
+        conn = pcb.GetConnectivity()
+        dead = []
+        for t in pcb.GetTracks():
+            if t.IsLocked():
+                continue
+            if t.Type() == pcbnew.PCB_VIA_T and (t.GetPosition().x, t.GetPosition().y) not in ends:
+                continue  # a lone via may be deliberate (stitching, heat); only ones a stub led to
+            if conn.TestTrackEndpointDangling(t, False):
+                dead.append(t)
+        if not dead:
+            return removed
+        for t in dead:
+            ends |= {(t.GetStart().x, t.GetStart().y), (t.GetEnd().x, t.GetEnd().y)}
+            pcb.Delete(t)
+        removed += len(dead)
+
+
+def clean_dead_ends(pcb_path: Any) -> int:
+    """:func:`remove_dead_end_tracks` on a board file, refilling the pours if anything went."""
+    import pcbnew
+
+    pcb = pcbnew.LoadBoard(str(pcb_path))
+    n = remove_dead_end_tracks(pcb, pcbnew)
+    if n:
+        pcbnew.SaveBoard(str(pcb_path), pcb)
+        from openhac.compiler.fab_design_settings import fill_copper_zones_file
+
+        fill_copper_zones_file(str(pcb_path))
+        logger.info("Removed %d dead-end track piece(s) the router left behind", n)
+    return n
 
 
 def relieve_starved_thermals(pcb_path) -> list[tuple[str, str]]:
@@ -1026,7 +1069,7 @@ def legalize_placed_footprints(
             within, bw, bh = True, float(fw), float(fh)
         else:
             logger.warning(
-                "Declared outline %g x %g mm: parts do not fit (%d overlap/outside problem(s)); "
+                "Outline %g x %g mm: parts do not fit (%d overlap/outside problem(s)); "
                 "growing the board to fit. Enlarge size_mm, use more layers, or smaller parts.",
                 fw, fh, problems,
             )
@@ -1123,11 +1166,11 @@ def legalize_placed_footprints(
         moved,
         bw,
         bh,
-        " (declared)" if within else "",
+        " (fixed)" if within else "",
         "ok" if outline_ok else "skip",
         n_ovl,
     )
-    return {"moved": moved, "width_mm": bw, "height_mm": bh, "overlaps": n_ovl}
+    return {"moved": moved, "width_mm": bw, "height_mm": bh, "overlaps": n_ovl, "within": within}
 
 
 def apply_keepout_rect_intents(pcb, board, pcbnew_mod) -> int:

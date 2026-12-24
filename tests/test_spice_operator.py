@@ -60,6 +60,25 @@ def test_sps050_unmodeled_ldo_and_header():
     assert rows["J1"]["status"] == "omitted"
 
 
+@pytest.mark.parametrize("symbol,omitted", [
+    ("Switch:SW_Push", True),
+    ("Switch:SW_Push_Open", False),   # conducts at rest
+    ("Switch:SW_Push_SPDT", False),   # one contact is closed at rest
+    ("Switch:SW_Push_Dual", False),   # its pins are joined in pairs inside
+    ("Switch:SW_Push_LED", False),    # holds an LED
+    ("Switch:SW_SPST", False),        # may be left closed
+    ("", False),                      # nothing but a name to go on
+])
+def test_only_a_plain_push_button_counts_as_open_at_rest(symbol, omitted):
+    from types import SimpleNamespace
+
+    from openhac.compiler.spice_models import spice_omit_reason
+
+    part = SimpleNamespace(ref="S1", refdes="S1", name="SW_BOOT", value="SW_BOOT", kicad_symbol=symbol,
+                           fields={"category": "Switch"})
+    assert (spice_omit_reason(part, "S1") == "open_switch") is omitted
+
+
 def test_sps052_hashed_lib_pass(tmp_path, monkeypatch):
     lib = tmp_path / "v.lib"
     lib.write_text(".subckt VREG VIN GND VOUT\nR1 VIN VOUT 1\n.ends\n", encoding="utf-8")

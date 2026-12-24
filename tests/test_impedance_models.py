@@ -72,5 +72,6 @@ def test_reported_impedance_is_achieved_not_echoed():
     d = solve_diff_pair_mm(90, FR4_THIN)
     assert d["zdiff_ohm"] == pytest.approx(diff_microstrip_zdiff(d["width_mm"], d["gap_mm"], FR4_THIN))
     assert d["zdiff_ohm"] == pytest.approx(90, abs=0.05)
-    assert "±10%" in d["model"]
+    assert "field solve" in d["model"]
+    assert d["in_validated_range"] is (d["width_mm"] >= FR4_THIN.h_mm and d["gap_mm"] >= FR4_THIN.h_mm)
     assert stripline_z0(solve_stripline_width_mm(50, FR4_THIN), FR4_THIN) == pytest.approx(50, abs=0.05)

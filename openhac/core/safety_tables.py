@@ -1,4 +1,4 @@
-"""HV-001 — IPC-2221B clearance and IEC 60664-1 creepage lookup tables.
+"""HV-001 — IPC-2221B clearance (Table 6-1) and IEC 60664-1 creepage (Table F.4) tables.
 
 These are engineering approximations for OpenHaC fabrication gates, not a
 substitute for formal safety certification.
@@ -10,49 +10,42 @@ from collections.abc import Sequence
 
 from typing import Literal
 
-# IPC-2221B Table 6-1 (selected B2 internal / B4 external uncoated) — volts peak → mm.
-# Interpolated linearly between breakpoints.
-_IPC2221_B2_INTERNAL = [
-    (15, 0.05),
-    (30, 0.05),
-    (50, 0.1),
-    (100, 0.1),
-    (150, 0.2),
-    (300, 0.4),
-    (500, 0.8),
-    (1000, 1.6),
-]
+# IPC-2221B Table 6-1 "Electrical Conductor Spacing", minimum spacing (mm) for the DC or AC peak
+# voltage between conductors. The table is a step function: a row applies to every voltage up to
+# its upper bound (15 V row: 0-15 V, 30 V row: 16-30 V, ...). Columns: B1 internal conductors,
+# B2 external uncoated (sea level to 3050 m), B4 external with a permanent polymer coating.
+# Above 500 V each column adds a fixed amount per volt over 500 V.
+# These replaced interpolated tables whose "external" column was neither B2 nor B4 and asked for
+# half the B2 spacing between 31 and 50 V (0.225 mm at 40 V where the standard asks 0.6 mm).
+_IPC2221B_ROWS: tuple[tuple[float, float, float, float], ...] = (
+    # upper V, B1,   B2,   B4
+    (15, 0.05, 0.1, 0.05),
+    (30, 0.05, 0.1, 0.05),
+    (50, 0.1, 0.6, 0.13),
+    (100, 0.1, 0.6, 0.13),
+    (150, 0.2, 0.6, 0.4),
+    (170, 0.2, 1.25, 0.4),
+    (250, 0.2, 1.25, 0.4),
+    (300, 0.2, 1.25, 0.4),
+    (500, 0.25, 2.5, 0.8),
+)
+_IPC2221B_PER_V_ABOVE_500 = {"B1": 0.0025, "B2": 0.005, "B4": 0.00305}
+_IPC2221B_COLUMN = {"internal": "B1", "external": "B2", "coated": "B4"}
 
-_IPC2221_B4_EXTERNAL = [
-    (15, 0.1),
-    (30, 0.15),
-    (50, 0.3),
-    (100, 0.5),
-    (150, 0.8),
-    (300, 1.5),
-    (500, 2.5),
-    (1000, 5.0),
-]
-
-# IEC 60664-1 creepage (mm) for pollution degree 2, material group IIIa, basic insulation.
-# Working voltage RMS → mm.
-_IEC_CREEPAGE_PD2_IIIA_BASIC = [
-    (50, 0.6),
-    (100, 1.0),
-    (150, 1.5),
-    (300, 3.0),
-    (600, 6.0),
-    (1000, 10.0),
-]
-
-_IEC_CREEPAGE_PD2_IIIA_REINFORCED = [
-    (50, 1.2),
-    (100, 2.0),
-    (150, 3.0),
-    (300, 6.0),
-    (600, 12.0),
-    (1000, 20.0),
-]
+# IEC 60664-1 Table F.4 creepage distances (mm), pollution degree 2, by rms working voltage, for
+# basic insulation; linear interpolation between rows is allowed by the standard. Material groups
+# I, II and III (IIIa and IIIb share the pollution-degree-2 column; ordinary FR4 is IIIa/IIIb).
+# NOT checked against a copy of the standard (no copy was available when these were written):
+# HV_TABLE_WARNING says so on every board above 60 V. The IPC-2221B rows above were checked
+# against a published transcription of Table 6-1.
+_IEC_CREEPAGE_PD2: dict[str, tuple[tuple[float, float], ...]] = {
+    "I": ((50, 0.6), (63, 0.63), (80, 0.67), (100, 0.71), (125, 0.75), (160, 0.8), (200, 1.0), (250, 1.25),
+          (320, 1.6), (400, 2.0), (500, 2.5), (630, 3.2), (800, 4.0), (1000, 5.0)),
+    "II": ((50, 0.85), (63, 0.9), (80, 0.95), (100, 1.0), (125, 1.05), (160, 1.1), (200, 1.4), (250, 1.8),
+           (320, 2.2), (400, 2.8), (500, 3.6), (630, 4.5), (800, 5.6), (1000, 7.1)),
+    "III": ((50, 1.2), (63, 1.25), (80, 1.3), (100, 1.4), (125, 1.5), (160, 1.6), (200, 2.0), (250, 2.5),
+            (320, 3.2), (400, 4.0), (500, 5.0), (630, 6.3), (800, 8.0), (1000, 10.0)),
+}
 
 
 def _interp(table: Sequence[tuple[float, float]], voltage: float) -> float:
@@ -75,11 +68,18 @@ def _interp(table: Sequence[tuple[float, float]], voltage: float) -> float:
 def clearance_mm_ipc2221(
     voltage_v: float,
     *,
-    location: Literal["internal", "external"] = "external",
+    location: Literal["internal", "external", "coated"] = "external",
 ) -> float:
-    """Minimum electrical clearance (mm) from IPC-2221B Table 6-1 (approx)."""
-    table = _IPC2221_B2_INTERNAL if location == "internal" else _IPC2221_B4_EXTERNAL
-    return _interp(table, voltage_v)
+    """Minimum conductor spacing (mm) from IPC-2221B Table 6-1: ``external`` is column B2
+    (uncoated, up to 3050 m), ``internal`` B1, ``coated`` B4 (permanent polymer coating)."""
+    col = _IPC2221B_COLUMN[location]
+    i = {"B1": 1, "B2": 2, "B4": 3}[col]
+    v = abs(float(voltage_v))
+    for row in _IPC2221B_ROWS:
+        if v <= row[0]:
+            return float(row[i])
+    last = _IPC2221B_ROWS[-1]
+    return float(last[i] + (v - last[0]) * _IPC2221B_PER_V_ABOVE_500[col])
 
 
 def creepage_mm_iec60664(
@@ -89,23 +89,17 @@ def creepage_mm_iec60664(
     material_group: str = "IIIa",
     insulation: Literal["basic", "reinforced"] = "basic",
 ) -> float:
-    """Creepage distance (mm) from IEC 60664-1 style tables (approx).
+    """Creepage distance (mm) after IEC 60664-1 Table F.4 (rms working voltage).
 
-    Currently tabulated for pollution degree 2 / material group IIIa.
-    Other combinations scale PD2 IIIa by published rough factors.
+    Tabulated for pollution degree 2 by material group (I, II, III; IIIa and IIIb use III).
+    Reinforced insulation is twice basic. Pollution degree 1 and 3 scale the degree-2 value
+    (0.7 and 1.6, the latter the group-III ratio at 250 V, rounded up): rough, and stated.
     """
-    base = (
-        _IEC_CREEPAGE_PD2_IIIA_REINFORCED
-        if insulation == "reinforced"
-        else _IEC_CREEPAGE_PD2_IIIA_BASIC
-    )
-    d = _interp(base, voltage_v)
-    # Pollution degree scaling (rough).
-    pd_scale = {1: 0.7, 2: 1.0, 3: 1.4}.get(int(pollution_degree), 1.0)
-    # Material group: I better than IIIb.
     mg = str(material_group or "IIIa").upper().replace(" ", "")
-    mg_scale = {"I": 0.8, "II": 0.9, "IIIA": 1.0, "IIIB": 1.15}.get(mg, 1.0)
-    return float(d * pd_scale * mg_scale)
+    group = "I" if mg == "I" else "II" if mg == "II" else "III"
+    d = _interp(_IEC_CREEPAGE_PD2[group], voltage_v)
+    pd_scale = {1: 0.7, 2: 1.0, 3: 1.6}.get(int(pollution_degree), 1.0)
+    return float(d * pd_scale * (2.0 if insulation == "reinforced" else 1.0))
 
 
 # Above this a net needs creepage distance as well as clearance (the HV-003 DC limit).

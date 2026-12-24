@@ -30,6 +30,8 @@ logger = logging.getLogger("openhac.constraint_verify")
 PLACEMENT_KINDS = ("edge", "distance_min", "distance_max", "exact_center")
 EDGE_TOL_MM = 1.5  # body within this of the edge (the layout keeps a 0.5 mm margin)
 CENTER_TOL_MM = 1.0
+PLUG_RULE = "PLA-002"  # L4-PLA-002; lifted with Board.waive
+PLUG_LOPSIDED = 0.15  # pads this far off centre (share of the depth) mark a side-entry connector
 Box = tuple[float, float, float, float]
 
 
@@ -83,7 +85,13 @@ def resolve_constraints(board: Any) -> list[dict]:
                         "a": _refs(args[0]), "b": _refs(args[1]), "value_mm": float(args[2])})
         elif kind == "exact_center" and args:
             out.append({"kind": kind, "label": _name(args[0]), "a": _refs(args[0])})
-    return out
+    return out + [{"kind": "plug_access", "label": r, "a": [r]} for r in _connector_refs(board)]
+
+
+def _connector_refs(board: Any) -> list[str]:
+    from openhac.compiler.global_place import plan_from_board
+
+    return sorted(plan_from_board(board).connectors) if hasattr(board, "_get_all_modules") else []
 
 
 def write_constraints(board: Any, path: str | Path) -> list[dict]:
@@ -190,6 +198,47 @@ def footprint_boxes(pcb_text: str) -> tuple[dict[str, Box], Box | None]:
     return boxes, edge
 
 
+def pad_centres(pcb_text: str) -> dict[str, tuple[float, float]]:
+    """``ref -> mean pad position`` (board mm)."""
+    from openhac.util.sexpr import parse
+
+    out: dict[str, tuple[float, float]] = {}
+    for fp in _children(parse(pcb_text), "footprint"):
+        at = _child(fp, "at")
+        ref = next((str(p[2]) for p in _children(fp, "property") if len(p) > 2 and p[1] == "Reference"), "")
+        pads = [a for p in _children(fp, "pad") if len(p) > 1 and p[1] and (a := _child(p, "at")) is not None]
+        if at is None or not ref or not pads:
+            continue
+        mx, my = sum(_num(p, 1) for p in pads) / len(pads), sum(_num(p, 2) for p in pads) / len(pads)
+        r = math.radians(_num(at, 3))
+        out[ref] = (_num(at, 1) + mx * math.cos(r) + my * math.sin(r), _num(at, 2) - mx * math.sin(r) + my * math.cos(r))
+    return out
+
+
+def check_plug_access(refs: list[str], boxes: dict[str, Box], centres: dict[str, tuple[float, float]],
+                      edge: Box | None) -> list[ConstraintCheck]:
+    """A connector plugged in from the side must have its open side at the board edge.
+
+    Its pads sit towards one end and the plug enters at the other (USB, barrel jack, right-angle
+    header). Connectors with evenly spread pads take the plug from above and need no edge."""
+    out: list[ConstraintCheck] = []
+    for ref in refs:
+        if ref not in boxes or ref not in centres or edge is None:
+            continue  # a part that is not on the board is the parity check's finding
+        x0, y0, x1, y1 = boxes[ref]
+        cx, cy = centres[ref]
+        fx, fy = (cx - (x0 + x1) / 2) / ((x1 - x0) or 1.0), (cy - (y0 + y1) / 2) / ((y1 - y0) or 1.0)
+        if max(abs(fx), abs(fy)) <= PLUG_LOPSIDED:
+            continue
+        if abs(fx) > abs(fy):
+            side, dist = ("LEFT", x0 - edge[0]) if fx > 0 else ("RIGHT", edge[2] - x1)
+        else:
+            side, dist = ("TOP", y0 - edge[1]) if fy > 0 else ("BOTTOM", edge[3] - y1)
+        out.append(ConstraintCheck("plug_access", f"{ref} opens to {side}", f"within {EDGE_TOL_MM:g} mm of the board edge",
+                                   f"{dist:.2f} mm", "pass" if dist <= EDGE_TOL_MM + 1e-3 else "fail"))
+    return out
+
+
 def _union(boxes: list[Box]) -> Box:
     return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
 
@@ -245,8 +294,11 @@ def check(records: list[dict], boxes: dict[str, Box], edge: Box | None) -> list[
 def verify_constraints(pcb_path: str | Path, constraints_path: str | Path) -> list[ConstraintCheck]:
     """Re-measure every recorded constraint on the delivered board."""
     recs = json.loads(Path(constraints_path).read_text(encoding="utf-8")).get("constraints") or []
-    boxes, edge = footprint_boxes(Path(pcb_path).read_text(encoding="utf-8"))
-    return check(recs, boxes, edge)
+    text = Path(pcb_path).read_text(encoding="utf-8")
+    boxes, edge = footprint_boxes(text)
+    plugs = [r for rec in recs if rec.get("kind") == "plug_access" for r in rec.get("a", [])]
+    return (check([r for r in recs if r.get("kind") != "plug_access"], boxes, edge)
+            + check_plug_access(plugs, boxes, pad_centres(text), edge))
 
 
 def write_report(results: list[ConstraintCheck], path: str | Path) -> None:
@@ -254,6 +306,6 @@ def write_report(results: list[ConstraintCheck], path: str | Path) -> None:
 
 
 __all__ = [
-    "PLACEMENT_KINDS", "ConstraintCheck", "UnhandledConstraintError", "check", "footprint_boxes",
+    "PLACEMENT_KINDS", "ConstraintCheck", "UnhandledConstraintError", "check", "check_plug_access", "footprint_boxes", "pad_centres",
     "resolve_constraints", "verify_constraints", "write_constraints", "write_report",
 ]

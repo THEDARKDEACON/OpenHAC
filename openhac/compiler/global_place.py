@@ -62,6 +62,23 @@ class PlacePlan:
 class _Shape:
     rect: Rect  # relative to the footprint origin
     pads: list[tuple[str, float, float]]  # net, dx, dy
+    body: Rect | None = None  # the part itself, where *rect* also holds room for its helpers
+
+
+def _grow_pad_side(shape: _Shape, area: float) -> Rect:
+    """Room for a connector's helper parts on the side its pads are. The open side must stay free
+    to reach the board edge, and one with evenly spread pads may lie along any edge."""
+    x0, y0, x1, y1 = shape.rect
+    w, h = x1 - x0, y1 - y0
+    if not shape.pads or w <= 0 or h <= 0:
+        return shape.rect
+    fx = (sum(p[1] for p in shape.pads) / len(shape.pads) - (x0 + x1) / 2) / w
+    fy = (sum(p[2] for p in shape.pads) / len(shape.pads) - (y0 + y1) / 2) / h
+    if max(abs(fx), abs(fy)) <= 0.15:
+        return shape.rect
+    if abs(fx) > abs(fy):
+        return (x0, y0, x1 + area / h, y1) if fx > 0 else (x0 - area / h, y0, x1, y1)
+    return (x0, y0, x1, y1 + area / w) if fy > 0 else (x0, y0 - area / w, x1, y1)
 
 
 class GlobalPlacer:
@@ -108,6 +125,9 @@ class GlobalPlacer:
                 w, h = x1 - x0, y1 - y0
                 k = self.halo  # packing slack: satellites do not tile perfectly around the pins
                 if k <= 0:
+                    continue
+                if ic in self.plan.connectors:
+                    self.shapes[ic][rot] = _Shape(_grow_pad_side(shape, k * a), shape.pads, shape.rect)
                     continue
                 m = (-(w + h) + math.sqrt((w + h) ** 2 + 4 * k * a)) / 4
                 self.shapes[ic][rot] = _Shape((x0 - m, y0 - m, x1 + m, y1 + m), shape.pads)
@@ -428,9 +448,10 @@ class GlobalPlacer:
         scored = []
         for rot in self.rotations:
             s = self.shapes[ref][rot]
-            w, h = s.rect[2] - s.rect[0], s.rect[3] - s.rect[1]
+            body = s.body or s.rect
+            w, h = body[2] - body[0], body[3] - body[1]
             along = (w >= h) if horizontal else (h >= w)
-            mx, my = (s.rect[0] + s.rect[2]) / 2, (s.rect[1] + s.rect[3]) / 2
+            mx, my = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
             if s.pads:
                 cx = sum(p[1] for p in s.pads) / len(s.pads) - mx
                 cy = sum(p[2] for p in s.pads) / len(s.pads) - my
@@ -547,13 +568,14 @@ def _module_refs(mod: Any) -> set[str]:
 
 
 def fixed_outline_mm(board: Any) -> tuple[float, float] | None:
-    """The outline the design declared (``Board(size_mm=...)``), unless disabled by
-    ``OPENHAC_PCB_FIXED_OUTLINE=0``. ``None`` means the board is sized to fit its parts."""
+    """The outline to place inside: the one the design declared (``Board(size_mm=...)``), else the
+    one :func:`place_to_fit` is trying. ``OPENHAC_PCB_FIXED_OUTLINE=0`` disables both. ``None``
+    means the parts are packed first and the board is drawn around them."""
     import os
 
     if (os.environ.get("OPENHAC_PCB_FIXED_OUTLINE") or "1").strip().lower() in ("0", "false", "no", "off"):
         return None
-    size = getattr(board, "_declared_size_mm", None)
+    size = getattr(board, "_declared_size_mm", None) or getattr(board, "_trial_outline_mm", None)
     try:
         w, h = float(size[0]), float(size[1])  # type: ignore[index]
     except (TypeError, ValueError, IndexError):
@@ -736,10 +758,119 @@ def global_place_pcb(pcb: Any, pcbnew: Any, board: Any, *, gap: float = 1.0, ins
     )
     if placer.overflow:
         logger.warning(
-            "Declared outline %g x %g mm is too small: %d part(s) do not fit (%s); the board will grow.",
+            "Outline %g x %g mm is too small: %d part(s) do not fit (%s); the board will grow.",
             size[0] if size else 0, size[1] if size else 0, len(placer.overflow), ", ".join(placer.overflow[:8]),
         )
     return len(placed)
+
+
+PLUG_REACH_MM = 1.5  # a side-entry connector further in than this cannot take its plug
+OUTLINE_GROWTH = (1.0, 1.06, 1.12, 1.2, 1.3)
+
+
+def recessed_connectors(adapter: BoardAdapter, refs: set[str], size: tuple[float, float]) -> list[str]:
+    """Side-entry connectors whose open side is not at the board edge it faces.
+
+    A connector is side-entry when its pads sit towards one end (USB, barrel jack, right-angle
+    header); the plug comes in from the other. Evenly spread pads take the plug from above."""
+    bad = []
+    for ref in sorted(refs & set(adapter.refs()), key=_natural):
+        x0, y0, x1, y1 = adapter.rect(ref)
+        pads = adapter.pads(ref)
+        if not pads:
+            continue
+        fx = (sum(p[2] for p in pads) / len(pads) - (x0 + x1) / 2) / ((x1 - x0) or 1.0)
+        fy = (sum(p[3] for p in pads) / len(pads) - (y0 + y1) / 2) / ((y1 - y0) or 1.0)
+        if max(abs(fx), abs(fy)) <= 0.15:
+            continue
+        if abs(fx) > abs(fy):
+            reach = x0 if fx > 0 else size[0] - x1
+        else:
+            reach = y0 if fy > 0 else size[1] - y1
+        if reach > PLUG_REACH_MM:
+            bad.append(ref)
+    return bad
+
+
+TRIM_MARGIN_MM = 4.0  # room for tracks to pass outside the parts
+ROUTABLE_PADS_PER_CM2 = 3.5  # boards up to this density route; leave at least that much area
+
+
+def trim_outline(adapter: BoardAdapter, connectors: set[str], size: tuple[float, float], *, room: float = 1.0,
+                 may_shift: bool = True) -> tuple[float, float]:
+    """Cut empty board off the sides no connector sits on, and return the new size.
+
+    Stops at *TRIM_MARGIN_MM* from the parts and at the area the pads need to route (*room* scales
+    it up after a failed try). Cutting the left or top moves every part, so not when *may_shift* is
+    off (some are pinned to coordinates)."""
+    refs = adapter.refs()
+    rects = {r: adapter.rect(r) for r in refs}
+    if not rects:
+        return size
+    w, h = size
+    gaps = [min(r[0] for r in rects.values()), min(r[1] for r in rects.values()),
+            w - max(r[2] for r in rects.values()), h - max(r[3] for r in rects.values())]
+    cut = []
+    for side, gap in enumerate(gaps):
+        used = any((r[0], r[1], w - r[2], h - r[3])[side] <= PLUG_REACH_MM for c, r in rects.items() if c in connectors)
+        movable = side >= 2 or may_shift
+        cut.append(max(0.0, gap - TRIM_MARGIN_MM) if movable and not used else 0.0)
+    left, top, right, bottom = cut
+    pads = sum(1 for r in refs for p in adapter.pads(r) if p[1])
+    need = pads / ROUTABLE_PADS_PER_CM2 * 100.0 * room * room
+    share = next((k / 20 for k in range(20, 0, -1)
+                  if (w - k / 20 * (left + right)) * (h - k / 20 * (top + bottom)) >= need), 0.0)
+    if share * max(cut) < 0.5:
+        return size
+    dx, dy = round(share * left, 2), round(share * top, 2)
+    if dx or dy:
+        for r in refs:
+            x, y, rot = adapter.pose(r)
+            adapter.set_pose(r, x - dx, y - dy, rot)
+    return (round(w - dx - share * right, 2), round(h - dy - share * bottom, 2))
+
+
+def place_to_fit(pcb: Any, pcbnew: Any, board: Any, place: Any) -> None:
+    """Lay out a board whose size is the compiler's to choose.
+
+    ``place()`` runs the placement passes and returns the legaliser's result. Packing the parts and
+    drawing the board around them leaves a margin outside the connectors too, so no plug reaches
+    them. The packed size is therefore only the first outline to try: the parts are placed again
+    *inside* it, connectors on its edge, and it grows until they fit."""
+    from openhac.compiler.pin_affinity import PcbnewAdapter
+
+    def adapter_for() -> BoardAdapter:
+        return PcbnewAdapter(pcb, pcbnew)
+
+    board._trial_outline_mm = None
+    packed = place()
+    connectors = plan_from_board(board).connectors
+    if fixed_outline_mm(board) is not None or not connectors or packed.get("width_mm", 0.0) <= 1.0:
+        return
+    room = float(getattr(board, "_outline_headroom", 1.0) or 1.0)  # raised after a routing failure
+    w, h = float(packed["width_mm"]) * room, float(packed["height_mm"]) * room
+    why = ""
+    for k in OUTLINE_GROWTH:
+        size = (round(w * k, 2), round(h * k, 2))
+        board._trial_outline_mm = size
+        if fixed_outline_mm(board) is None:
+            return
+        if not place().get("within"):
+            why = "parts do not fit"
+            continue
+        off = recessed_connectors(adapter_for(), connectors, size)
+        if not off:
+            frozen = {str(getattr(r.get("part"), "ref", "")) for r in getattr(board, "_fixed_part_intents", None) or []}
+            final = trim_outline(adapter_for(), connectors, size, room=room, may_shift=not frozen)
+            if final != size:
+                from openhac.compiler.pcb_postprocess import replace_rectangular_edge_cuts
+
+                board._trial_outline_mm = board.size_mm = final
+                replace_rectangular_edge_cuts(pcb, pcbnew, *final)
+            logger.info("Board outline %g x %g mm: connectors on its edge", *final)
+            return
+        why = f"{', '.join(off)} not at the edge"
+    logger.warning("No outline up to %g x %g mm puts every connector at its edge (%s)", *size, why)
 
 
 def global_place_enabled() -> bool:
@@ -749,6 +880,6 @@ def global_place_enabled() -> bool:
 
 
 __all__ = [
-    "GlobalPlacer", "PlacePlan", "apply_fixed_parts", "fixed_outline_mm", "global_place_enabled", "global_place_pcb",
+    "GlobalPlacer", "PlacePlan", "apply_fixed_parts", "fixed_outline_mm", "place_to_fit", "recessed_connectors", "trim_outline", "global_place_enabled", "global_place_pcb",
     "global_place_supported", "placement_obstacles", "plan_from_board",
 ]

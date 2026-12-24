@@ -23,12 +23,10 @@ def test_a_clean_2_2_run_is_reproducible_and_hashes_its_wiring(tmp_path, monkeyp
     assert again["wiring_sha1"] == r["wiring_sha1"]
 
 
-def test_timeout_plateau_optimizer_and_old_builds_are_named(tmp_path, monkeypatch):
+def test_timeout_optimizer_and_old_builds_are_named(tmp_path, monkeypatch):
     ses = _ses(tmp_path)
     assert "job timeout" in routing_run_record("jar", "freerouting-2.2.4.jar", "job completed with timeout: x", 1, {},
                                                ses)["not_reproducible_because"][0]
-    assert "plateau" in routing_run_record("jar", "freerouting-2.2.4.jar", "", 1, {"plateau": True},
-                                           ses)["not_reproducible_because"][0]
     assert "2.1.0" in routing_run_record("jar", "freerouting-2.1.0.jar", "", 1, {}, ses)["not_reproducible_because"][0]
     monkeypatch.setenv("OPENHAC_FREEROUTING_DISABLE_OPTIMIZER", "0")
     assert "optimizer" in routing_run_record("jar", "freerouting-2.2.4.jar", "", 1, {}, ses)["not_reproducible_because"][0]

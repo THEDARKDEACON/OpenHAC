@@ -282,7 +282,6 @@ def test_freerouting_jar_list_is_split(monkeypatch):
     from openhac.compiler.autoroute_cli import _resolve_freerouting_backend, freerouting_jars
 
     monkeypatch.delenv("OPENHAC_FREEROUTING_CMD", raising=False)
-    monkeypatch.delenv("OPENHAC_FREEROUTING_API_KEY", raising=False)
     monkeypatch.setattr("shutil.which", lambda _exe: None)
     monkeypatch.setenv("FREEROUTING_JAR", os.pathsep.join(["/a/fr-2.2.4.jar", " /b/fr-2.1.0.jar ", ""]))
     assert freerouting_jars() == ["/a/fr-2.2.4.jar", "/b/fr-2.1.0.jar"]

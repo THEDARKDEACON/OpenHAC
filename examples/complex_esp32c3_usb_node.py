@@ -28,6 +28,7 @@ from _offline_parts import (
     HEADER_1x04,
     LED_0805,
     R_0805,
+    SW_TACT_5MM,
     USB_C_HRO,
     mk_component as _mk,
 )
@@ -144,6 +145,9 @@ class BootStraps(Module):
         self.r_en[2] += self.en
         self.r_boot[1] += self.v3v3
         self.r_boot[2] += self.io9
+        self.sw_boot = self.add(_mk("SW_BOOT", SW_TACT_5MM))  # hold at power-up to download firmware
+        self.sw_boot[1] += self.io9
+        self.sw_boot[2] += self.gnd
         self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
         self.boot = self.declare_interface("boot", self.en, self.io9, self.gnd)
 

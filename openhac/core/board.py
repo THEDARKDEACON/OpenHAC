@@ -78,6 +78,9 @@ class Board:
         # Board outline size. If unspecified (None), compile may auto-size later
         # once module bboxes are refined (before Z3 placement / pcbnew layout).
         self._size_mm_unspecified: bool = size_mm is None
+        #: Outline the layout is trying when the size is the compiler's to choose.
+        self._trial_outline_mm: tuple[float, float] | None = None
+        self._outline_headroom: float = 1.0
         #: The outline the user wrote (``size_mm`` is rewritten by floorplanning and autosize).
         #: Layout keeps parts inside it and only grows it, with a warning, when they cannot fit.
         self._declared_size_mm: tuple[float, float] | None = (
@@ -1351,19 +1354,6 @@ class Board:
         """
         from openhac.compiler.ir_export import export_hardware_ir
         return export_hardware_ir(self, output_path)
-
-    def export_webview(self, output_path: str) -> None:
-        """Deprecated Cytoscape HTML explorer (FAB-041). Prefer ``openhac preview`` SVG."""
-        import warnings
-
-        warnings.warn(
-            "Board.export_webview is deprecated (FAB-041). Use openhac preview for KiCad SVG; "
-            "ERC stamp remains --schematic-signoff. Hardware IR JSON: export_ir().",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        from openhac.webview.exporter import generate_interactive_webview
-        generate_interactive_webview(self, output_path)
 
     def compile(
         self,

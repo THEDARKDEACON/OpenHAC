@@ -116,12 +116,50 @@ def _footprint_ref_bbox_pairs(pcb) -> list[tuple[str, _BBox]]:
         except Exception:
             ref = "?"
         try:
-            # Includes Reference/Value text on purpose: in fabrication mode KiCad DRC fails on
-            # silkscreen overlap, and this gate is what keeps labels from landing on other parts.
             fbb = _bbox_from_any(fp.GetBoundingBox())
         except Exception:
             continue
         out.append((ref, fbb))
+    return out
+
+
+def _courtyard(fp, pcbnew_mod):
+    """The footprint's courtyard outline on its own side, or None when it has none."""
+    try:
+        poly = fp.GetCourtyard(pcbnew_mod.B_CrtYd if fp.IsFlipped() else pcbnew_mod.F_CrtYd)
+        return poly if poly.OutlineCount() else None
+    except Exception:
+        return None
+
+
+def _overlapping_parts(fps, pcbnew_mod, clearance_mm: float) -> list[tuple[str, str]]:
+    """Pairs of parts that overlap: their courtyards, as KiCad's own DRC compares them, or their
+    bodies where a footprint has no courtyard. Labels do not count: ``silk_labels`` places them."""
+    try:
+        half = int(pcbnew_mod.FromMM(clearance_mm)) // 2
+    except Exception:
+        half = 0
+    parts = []
+    for fp in fps:
+        try:
+            body = _body_bbox(fp) or _bbox_from_any(fp.GetBoundingBox())
+        except Exception:
+            continue
+        yard = _courtyard(fp, pcbnew_mod)
+        box = _bbox_from_any(yard.BBox()) if yard is not None else body
+        side = bool(fp.IsFlipped()) if hasattr(fp, "IsFlipped") else False
+        parts.append((str(fp.GetReference()), side, _expand_bbox(box, half), yard))
+    out = []
+    for i, (ri, si, bi, yi) in enumerate(parts):
+        for rj, sj, bj, yj in parts[i + 1:]:
+            if si != sj or not bi.overlaps(bj):
+                continue
+            if yi is not None and yj is not None and half == 0:
+                both = pcbnew_mod.SHAPE_POLY_SET(yi)
+                both.BooleanIntersection(yj)
+                if not both.OutlineCount():
+                    continue
+            out.append((ri, rj))
     return out
 
 
@@ -250,27 +288,11 @@ def pcb_fit_violations_from_pcbnew_board(
                 violations.append(f"PCB fit: footprint {ref} overlaps keepout_rect[{i}] (bbox approximation).")
 
     if check_fp_overlap:
-        try:
-            clr_iu = int(pcbnew_mod.FromMM(float(fp_overlap_clearance_mm)))
-            half = int(clr_iu // 2)
-        except Exception:
-            half = 0
-        pair_boxes = _footprint_ref_bbox_pairs(pcb)
-        reported = 0
+        overlaps = _overlapping_parts(fps, pcbnew_mod, float(fp_overlap_clearance_mm))
         max_msgs = 48
-        for i in range(len(pair_boxes)):
-            ri, bi = pair_boxes[i]
-            for j in range(i + 1, len(pair_boxes)):
-                rj, bj = pair_boxes[j]
-                if _expand_bbox(bi, half).overlaps(_expand_bbox(bj, half)):
-                    if reported < max_msgs:
-                        violations.append(
-                            f"PCB fit: footprint bboxes overlap (approx): {ri!r} vs {rj!r} "
-                            f"(clearance_mm={fp_overlap_clearance_mm})."
-                        )
-                    reported += 1
-        if reported > max_msgs:
-            violations.append(f"PCB fit: {reported - max_msgs} additional footprint bbox overlap(s) omitted.")
+        violations += [f"PCB fit: footprints {ri!r} and {rj!r} overlap." for ri, rj in overlaps[:max_msgs]]
+        if len(overlaps) > max_msgs:
+            violations.append(f"PCB fit: {len(overlaps) - max_msgs} additional footprint overlap(s) omitted.")
 
     return violations
 

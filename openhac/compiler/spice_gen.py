@@ -449,7 +449,8 @@ def generate_spice(
             sid = _resolve_spice_id(part)
             if _is_pwr_flag(part) or str(sid[:1]).upper() == "D":
                 continue
-            if spice_omit_reason(part, sid, island_names=island_names) in ("connector_mechanical", "out_of_island"):
+            if spice_omit_reason(part, sid, island_names=island_names) in (
+                    "connector_mechanical", "out_of_island", "open_switch"):
                 continue
             model, why = try_generate(part)
             if model is not None:

@@ -1,0 +1,30 @@
+{
+  "schema": "openhac.envelope.v1",
+  "name": "E1",
+  "summary": "medium boards up to 48 V, double-sided",
+  "limits": {
+    "parts": 150,
+    "netted_pads": 1000,
+    "pads_per_cm2": 6.0,
+    "board_w_mm": 160,
+    "board_h_mm": 100,
+    "layers": [
+      2,
+      4
+    ],
+    "pin_pitch_mm": {
+      "2": 0.4,
+      "4": 0.4
+    },
+    "chip_pad_spacing_mm": 0.8,
+    "voltage_v": 48.0,
+    "current_a": 5.0,
+    "grid_array_packages": 0,
+    "parts_on_back": null,
+    "pair_standards": [
+      "usb2-fs",
+      "can",
+      "rs485"
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "openhac.envelope.v1",
+  "name": "E0",
+  "summary": "small low-voltage boards, 2 or 4 layers",
+  "limits": {
+    "parts": 50,
+    "netted_pads": 250,
+    "pads_per_cm2": 4.0,
+    "board_w_mm": 100,
+    "board_h_mm": 100,
+    "layers": [
+      2,
+      4
+    ],
+    "pin_pitch_mm": {
+      "2": 0.5,
+      "4": 0.4
+    },
+    "chip_pad_spacing_mm": 1.3,
+    "voltage_v": 24.0,
+    "current_a": 3.0,
+    "grid_array_packages": 0,
+    "parts_on_back": 0,
+    "pair_standards": [
+      "usb2-fs",
+      "can",
+      "rs485"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 {
   "schema": "openhac.benchmark_boards.v1",
-  "notes": "Reference boards compiled hands-off (no human layout). Class A: 2-layer, low speed, few parts. Class B: MCU boards with USB/CAN/RS-485 and regulators. Class C: real published reference designs that push the limits (fine-pitch QFN on 2 layers, many supply pins, multi-sheet). 'goal' is the compile goal; every board is placed and routed when FreeRouting is available. 'network': true boards fetch footprints (EasyEDA) at compile time and only run with --network.",
+  "notes": "Reference boards compiled hands-off (no human layout). Class A: 2-layer, low speed, few parts. Class B: MCU boards with USB/CAN/RS-485 and regulators. Class C: real published reference designs that push the limits (fine-pitch QFN on 2 layers, many supply pins, multi-sheet). 'goal' is the compile goal. 'expect_refusal' lists the limits a board breaks: fabrication must refuse it for exactly those, then it is compiled for handoff to measure its routing. Every board is placed and routed when FreeRouting is available. 'network': true boards fetch footprints (EasyEDA) at compile time and only run with --network. rp2040_sensor_node stays on handoff because fabrication rejects low-confidence part lookups.",
   "boards": [
     {
       "name": "golden_resistor_bridge",
@@ -13,7 +13,7 @@
       "name": "rs485_signoff_node",
       "class": "A",
       "script": "examples/sso041_signoff_node.py",
-      "goal": "handoff",
+      "goal": "fabrication",
       "schematic": true
     },
     {
@@ -31,43 +31,47 @@
       "name": "esp32c3_usb_node",
       "class": "B",
       "script": "examples/complex_esp32c3_usb_node.py",
-      "goal": "handoff",
+      "goal": "fabrication",
       "schematic": true
     },
     {
       "name": "rs485_node",
       "class": "B",
       "script": "examples/complex_rs485_node.py",
-      "goal": "handoff",
+      "goal": "fabrication",
       "schematic": true
     },
     {
       "name": "stm32_can_node",
       "class": "B",
       "script": "examples/complex_stm32_can_node.py",
-      "goal": "handoff",
+      "goal": "fabrication",
       "schematic": true
     },
     {
       "name": "sensor_hub",
       "class": "B",
       "script": "examples/complex_sensor_hub.py",
-      "goal": "handoff",
+      "goal": "fabrication",
       "schematic": true
     },
     {
       "name": "rp2040_minimal",
       "class": "C",
       "script": "examples/complex_rp2040_minimal.py",
-      "goal": "handoff",
-      "schematic": true
+      "schematic": true,
+      "expect_refusal": [
+        "ENV-PITCH"
+      ]
     },
     {
       "name": "uno_r3",
       "class": "C",
       "script": "examples/complex_uno_r3.py",
-      "goal": "handoff",
-      "schematic": true
+      "schematic": true,
+      "expect_refusal": [
+        "ENV-DENSITY"
+      ]
     }
   ]
 }

@@ -1169,6 +1169,17 @@ SW_TACT = offline_part(
     description="SMD tactile switch 6x6 mm",
 )
 
+SW_TACT_5MM = offline_part(
+    generic_name="SW_TACT_5MM",
+    footprint="Button_Switch_SMD:SW_Push_1P1T_XKB_TS-1187A",
+    pins={1: ("1", "passive"), 2: ("2", "passive")},
+    category="Switch",
+    symbol="Switch:SW_Push",
+    package="SMD-4P,5.1x5.1mm",
+    mpn="TS-1187A-B-A-B",  # XKB Connection, LCSC C318884
+    description="SMD tactile switch 5.1x5.1 mm",
+)
+
 HEADER_1x03 = offline_part(
     generic_name="HDR_1x03",
     footprint="Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical",

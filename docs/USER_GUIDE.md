@@ -164,7 +164,7 @@ Print the URL without opening a browser: `--no-browser` (or `OPENHAC_PREVIEW_NO_
 4. KiCad 9 often **does not prompt Reload**. After a Python rebuild, the SVG is already new; in eeschema use **File → Revert** or close and reopen the sheet.
 5. Stop the watcher with Ctrl+C. Freeze with `openhac compile … --keep-kicad-artwork` (parity fail-closed). Full rewrite: `--regenerate-artwork`.
 
-Python remains the electrical source of truth; KiCad is the artwork overlay. Spec: **[LIVE_KICAD_SPEC.md](internal/LIVE_KICAD_SPEC.md)** (**LIVE-001…008**). KiCad 10 may reload the PCB over IPC after `preview --pcb --watch` (**LIVE-010**); missing API is not an error. The electrical stamp is still `openhac compile --schematic-signoff`. Cytoscape `--webview` is deprecated (**FAB-041**).
+Python remains the electrical source of truth; KiCad is the artwork overlay. Spec: **[LIVE_KICAD_SPEC.md](internal/LIVE_KICAD_SPEC.md)** (**LIVE-001…008**). KiCad 10 may reload the PCB over IPC after `preview --pcb --watch` (**LIVE-010**); missing API is not an error. The electrical stamp is still `openhac compile --schematic-signoff`. The Cytoscape `--webview` was removed (**FAB-041**); use `openhac preview`.
 
 ---
 

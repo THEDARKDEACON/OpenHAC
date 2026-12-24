@@ -108,7 +108,10 @@ class Lqfp48Core(Module):
         for p in ("VSS_1", "VSS_2", "VSS_3", "VSSA"):
             self.mcu[p] += self.gnd
         self.mcu["NRST"] += self.nrst
-        self.mcu["BOOT0"] += self.gnd
+        self.mcu["BOOT0"] += self.gnd  # runs from flash; programmed over SWD
+        self.swdio, self.swclk = Net("SWDIO"), Net("SWCLK")
+        self.mcu["PA13"] += self.swdio
+        self.mcu["PA14"] += self.swclk
         self.mcu["PA9"] += self.tx
         self.mcu["PA10"] += self.rx
         self.mcu["PA8"] += self.de
@@ -116,6 +119,7 @@ class Lqfp48Core(Module):
         self.mcu["PB7"] += self.sda
         self.mcu["PC13"] += self.pc13
         self.mcu.nc_unused_pins()
+        self.swd = self.declare_interface("swd", self.swdio, self.swclk, self.gnd)
         self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
         self.uart = self.declare_interface("uart", self.tx, self.rx, self.gnd)
         self.de_if = self.declare_interface("de", self.de, self.gnd)
@@ -240,6 +244,22 @@ class BusHeader(Module):
         self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
 
 
+class SwdHeader(Module):
+    """Programming and debug access: 3V3 sense, SWCLK, GND, SWDIO."""
+
+    def __init__(self) -> None:
+        super().__init__("SwdHeader")
+        self.v3v3, self.gnd = Net("3V3"), Net("GND")
+        self.swdio, self.swclk = Net("SWDIO"), Net("SWCLK")
+        self.hdr = self.add(_mk("HDR_SWD", HEADER_1x04))
+        self.hdr[1] += self.v3v3
+        self.hdr[2] += self.swclk
+        self.hdr[3] += self.gnd
+        self.hdr[4] += self.swdio
+        self.pwr = self.declare_interface("pwr", self.v3v3, self.gnd)
+        self.swd = self.declare_interface("swd", self.swdio, self.swclk, self.gnd)
+
+
 def build_board() -> Board:
     board = Board(
         size_mm=None,
@@ -253,7 +273,8 @@ def build_board() -> Board:
     straps = ResetLedStraps()
     phy, phy_p = Rs485Phy(), Rs485Passives()
     ee, ee_pu, hdr = EepromChip(), EepromPullups(), BusHeader()
-    for m in (usb, cc, ldo, ldo_c, mcu, mcu_c, straps, phy, phy_p, ee, ee_pu, hdr):
+    swd = SwdHeader()
+    for m in (usb, cc, ldo, ldo_c, mcu, mcu_c, straps, phy, phy_p, ee, ee_pu, hdr, swd):
         board.add_module(m)
     usb.usb["CC1"] += cc.cc1
     usb.usb["CC2"] += cc.cc2
@@ -261,13 +282,14 @@ def build_board() -> Board:
     board.connect(usb.pwr, ldo.pwr_in)
     board.connect(usb.pwr, ldo_c.pwr_5v)
     board.connect(ldo.pwr_out, ldo_c.pwr_3v3)
-    for iface in (mcu.pwr, mcu_c.pwr, straps.pwr, phy.pwr, phy_p.pwr, ee.pwr, ee_pu.pwr, hdr.pwr):
+    for iface in (mcu.pwr, mcu_c.pwr, straps.pwr, phy.pwr, phy_p.pwr, ee.pwr, ee_pu.pwr, hdr.pwr, swd.pwr):
         board.connect(ldo.pwr_out, iface)
     board.connect(mcu.uart, phy.uart)
     board.connect(mcu.de_if, phy.de_if)
     board.connect(mcu.i2c, ee.i2c)
     board.connect(mcu.i2c, ee_pu.i2c)
     board.connect(mcu.reset, straps.reset)
+    board.connect(mcu.swd, swd.swd)
     board.connect(mcu.led, straps.led_if)
     board.declare_power_rail("VBUS_5V", usb.vbus)
     board.declare_power_rail("3V3", ldo.v3v3)

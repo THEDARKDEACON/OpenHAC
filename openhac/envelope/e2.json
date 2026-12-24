@@ -1,0 +1,32 @@
+{
+  "schema": "openhac.envelope.v1",
+  "name": "E2",
+  "summary": "large boards with controlled impedance and BGAs",
+  "limits": {
+    "parts": 300,
+    "netted_pads": 2500,
+    "pads_per_cm2": null,
+    "board_w_mm": null,
+    "board_h_mm": null,
+    "layers": [
+      4,
+      6
+    ],
+    "pin_pitch_mm": {
+      "4": 0.4,
+      "6": 0.4
+    },
+    "chip_pad_spacing_mm": 0.8,
+    "voltage_v": 48.0,
+    "current_a": 5.0,
+    "grid_array_packages": null,
+    "parts_on_back": null,
+    "pair_standards": [
+      "usb2-fs",
+      "usb2-hs",
+      "100base-tx",
+      "can",
+      "rs485"
+    ]
+  }
+}

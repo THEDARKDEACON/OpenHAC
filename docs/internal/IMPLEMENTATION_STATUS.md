@@ -29,6 +29,26 @@ Normative backlog: [LEVEL4_READINESS_SPEC.md](./LEVEL4_READINESS_SPEC.md). Takes
 
 **Open in this batch:** 128 (56 P0, 61 P1, 11 P2; L4-REP-006 raised to P0 because REP-002 depends on it). Phase 0a closes 6 of them once committed.
 
+**Scope, programmability and fabrication-mode benchmark (13 Dec 2026, uncommitted):**
+
+| ID | Change | Evidence |
+|----|--------|----------|
+| L4-MEA-001 | `openhac/envelope/e0..e2.json`, `openhac/compiler/envelope.py`; `phase_envelope_design` and `phase_envelope_layout`. Open: single-ended signal speed is not measured; substrate is not checked | `tests/test_envelope.py` |
+| L4-STD-006 | Voltage limit, mains parts and undeclared supply voltages refuse fabrication. Mains reached through a plain terminal block is only seen if its voltage is declared | `test_mains_part_is_refused_whatever_voltage_is_declared`, `test_power_net_without_a_voltage_is_unknown_not_safe` |
+| L4-INT-002 | `openhac/compiler/programmability.py`, `openhac/database/programming.json` | `tests/test_programmability.py` |
+| L4-PLA-007 | `openhac/compiler/silk_labels.py` | `tests/test_silk_labels.py` |
+| L4-MEA-002 (part) | Benchmark compiles for fabrication; `uno_r3` and `rp2040_minimal` are out-of-envelope fixtures (one more needed) | `tests/test_benchmark_states.py` |
+
+**Seeded faults and independent re-checks (24 Dec 2026, uncommitted):**
+
+| ID | Change | Evidence |
+|----|--------|----------|
+| L4-MEA-005 (part) | `openhac/compiler/fault_inject.py` (21 operators: 12 on the design, 9 on the delivered board) and `scripts/fault_injection.py` (fault x board matrix, rate = caught / applicable, `--min-rate`). Board faults are made with pcbnew in a child process and judged by the compile's own delivered-board gates (`DELIVERED_BOARD_GATES`); design faults re-run the fabrication compile. Not yet in CI; the §2.3 operators on catalog pinouts, LCSC codes, CPL rotation, pull-ups, `distance_min`, SPICE models, phase crashes, outlines and mounting holes are not written | `tests/test_fault_inject.py`; tuning set 35/81 caught before this batch, 75/81 after (missed: joined signal nets, swapped output/input) |
+| L4-VER-002 | `openhac/compiler/independent_rules.py`, `phase_independent_rules`: KiCad DRC on a copy of the delivered board under rules built from the fab profile's minimums, net currents (IPC-2221) and working voltages (IPC-2221B), not from the project's rule files. Fabrication fails on any copper violation | `tests/test_independent_rules.py` (real DRC on a generated board); seeded rules-file loss, under-rated copper, loosened clearance and voltage clearance caught on every tuning board; no violations on the 8 unseeded tuning boards |
+| L4-STD-002 (part) | IPC-2221B Table 6-1 B1 / B2 / B4 as a step table with the per-volt increment above 500 V (checked against a published transcription); IEC 60664-1 F.4 PD2 creepage by material group. HV warning kept and reworded | `tests/test_safety_tables.py`. Open: creepage not checked against the standard; one test per cell; pollution degree 1 / 3 are scaled, not tabulated |
+| ERC-001b | `ir_erc.supply_ground_role_conflicts`: a part's supply and ground pins on one net, or swapped, from the part's own pin names and types | `tests/test_erc_supply_ground_roles.py`; no findings on the 20 example boards that elaborate offline with parts |
+| (no ID) | `scripts/physics_crosscheck.py`: impedance, current, resistance, temperature and clearance against closed forms written from their sources (Pozar, Cohn, IPC-2141, IPC-2221, rho L / A, fin equation, Table 6-1) | `tests/test_physics_crosscheck.py` (quick sweep, bands as measured) |
+
 **Phase 0a, what changed:**
 
 | ID | Change | Evidence |
@@ -48,7 +68,7 @@ Normative backlog: [LEVEL4_READINESS_SPEC.md](./LEVEL4_READINESS_SPEC.md). Takes
 | L4-PLA-002 | Edge-constrained connectors sit on declared-outline edges, plug-in connectors mouth-out | Auto-sized boards still keep a 4 mm edge margin (connectors recessed); no `mate_edge` metadata |
 | L4-PRT-004 / ASM-002 | `openhac/compiler/sourcing.py`: evidence-only LCSC fill; refuses MPN/footprint package mismatch; confirms catalog codes against JLC when online | `package not compared` is still accepted (connectors); offline value matches trust the catalog |
 | L4-PRT-001 | Sourcing skips catalog rows JLC contradicts (C14663) | Full catalog audit against a supplier snapshot |
-| L4-VER-002 | Routing attempts scored against the delivered rules; net-class via sizes consistent with the router's via | DRC against a DRU generated from the fab profile |
+| L4-VER-002 | Routing attempts scored against the delivered rules; net-class via sizes consistent with the router's via; the delivered board re-checked under a DRU generated from the fab profile, currents and voltages (above) | Not in `openhac verify` (L4-VER-001); hole-to-hole and silk rules not generated |
 | L4-SCM-001 | Schematic shows engineering values (`100nF`, `4.7kΩ`) | BOM `Comment` still shows internal names (L4-ASM-004) |
 | L4-STD-003 | User-visible text now says IPC-2221 (it claimed IPC-2152 over IPC-2221 maths) | Real IPC-2152 model; remove the `*_ipc2152` function names |
 | L4-RTE-015 / RTE-001 | Experiment run twice; [ADR 0001](../adr/0001-hybrid-routing.md) has both. Final (FreeRouting 2.2.4, 900 s, planes as power layers, all fixes): unrouted 2-layer 17 / 19 / 19, 4-layer with planes 25 / 28 / 30 (min / median / max, 5 runs). Router version is the big effect (2.1.0: 29 / 35 / 37); planes do not raise completion; revisit trigger not met | ADR merge |

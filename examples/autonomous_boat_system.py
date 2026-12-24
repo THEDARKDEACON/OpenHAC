@@ -1,4 +1,3 @@
-import os
 from openhac.core.base import Component, Module, Net
 from openhac.core.board import Board
 
@@ -315,12 +314,6 @@ for mod in [pwr, brain, drive, sens]:
     mod.nc_unused_pins()
 
 if __name__ == "__main__":
-    print("\n[5/5] Compiling Board and Generating Web View...")
+    print("\n[5/5] Compiling Board...")
     board.compile(project_name="autonomous_boat")
-    
-    docs_dir = os.path.join(os.path.dirname(__file__), "..", "docs")
-    os.makedirs(docs_dir, exist_ok=True)
-    out_html = os.path.join(docs_dir, "boat_system_view.html")
-    
-    board.export_webview(out_html)
-    print(f"\n✅ Compilation successful! View the interactive graph at:\n   {os.path.abspath(out_html)}")
+    print("\n✅ Compilation successful. Preview the schematic with: openhac preview examples/autonomous_boat_system.py --watch")

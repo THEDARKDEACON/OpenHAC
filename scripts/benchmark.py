@@ -9,6 +9,10 @@ when FreeRouting is available, routing) and records:
 * schematic:  KiCad ERC errors and readability defects (openhac.schematic.quality)
 * time
 
+Boards are compiled for ``fabrication``, the goal that has to be right. A board marked
+``"expect_refusal": ["ENV-..."]`` is beyond the supported range: fabrication must refuse it for
+exactly those limits, and it is then compiled for ``handoff`` so its routing is still measured.
+
 Results go to ``<out>/benchmark.json`` and ``<out>/benchmark.md``. With ``--baseline`` the run
 fails when any board regresses against the recorded baseline (``--update-baseline`` rewrites
 it). Run with an interpreter that has KiCad's ``pcbnew`` bindings (often system python3).
@@ -19,8 +23,8 @@ it). Run with an interpreter that has KiCad's ``pcbnew`` bindings (often system 
 
 Boards marked ``"network": true`` fetch footprints while compiling; they are skipped unless
 ``--network`` (or ``--only``) selects them. Everything else runs with ``OPENHAC_NO_NETWORK=1``.
-FreeRouting 2.x is not deterministic (unseeded shuffle), so copper metrics can vary between
-runs; the compiler keeps the best of ``OPENHAC_ROUTE_ATTEMPTS`` routes.
+Routing is seeded, but a time limit can still cut it short, so copper metrics can vary with load;
+the compiler keeps the best of ``OPENHAC_ROUTE_ATTEMPTS`` routes.
 """
 
 from __future__ import annotations
@@ -80,33 +84,69 @@ def _not_run(res: dict, group: str, keys: tuple[str, ...], done: set[str]) -> bo
     return True
 
 
+def _envelope(out: Path, name: str) -> dict:
+    path = out / f"{name}.openhac-envelope.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def _refusal(expected: list[str], rc: int, env: dict) -> dict:
+    """Was this out-of-range board refused, and for the limits it really breaks?"""
+    broken = sorted(r["rule"] for r in env.get("limits", []) if not r["ok"] and not r["waived"])
+    ok = rc != 0 and env.get("state") == "out_of_envelope" and broken == sorted(expected)
+    res: dict = {"refusal_ok": ok, "refused_for": broken}
+    if not ok:
+        res["refusal_reason"] = (f"fabrication exit code {rc}, scope state {env.get('state', 'not_run')}, "
+                                 f"broke {broken}, expected {sorted(expected)}")
+    return res
+
+
+def _compile_cmd(board: dict, goal: str, out: Path) -> list[str]:
+    cmd = [sys.executable, "-m", "openhac", "compile", str(_REPO / board["script"]), "--name", board["name"],
+           "--compile-goal", goal, "-o", str(out), "--no-freerouting-gui", *board.get("args", [])]
+    if not board.get("schematic", True):
+        cmd.append("--no-schematic")
+    return cmd
+
+
 def _run_board(board: dict, out_root: Path, *, timeout: int) -> dict:
     name = board["name"]
     out = out_root / name
     out.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-m", "openhac", "compile", str(_REPO / board["script"]), "--name", name,
-           "--compile-goal", board.get("goal", "handoff"), "-o", str(out), "--no-freerouting-gui",
-           *board.get("args", [])]
-    if not board.get("schematic", True):
-        cmd.append("--no-schematic")
+    expected = board.get("expect_refusal")
+    goal = "handoff" if expected else board.get("goal", "fabrication")
+    cmd = _compile_cmd(board, goal, out)
     offline = "0" if board.get("network") else os.environ.get("OPENHAC_NO_NETWORK", "1")
     # Hermetic and headless: ignore the developer's .env (it force-overrides FreeRouting
     # settings, including the GUI) and never open a FreeRouting window.
     env = {**os.environ, "PYTHONPATH": str(_REPO), "OPENHAC_NO_NETWORK": offline,
            "OPENHAC_NO_DOTENV": "1", "OPENHAC_FREEROUTING_GUI": "0"}
+    refusal: dict = {}
+    if expected:
+        rout = out / "refusal"
+        rout.mkdir(exist_ok=True)
+        (rout / f"{name}.openhac-envelope.json").unlink(missing_ok=True)
+        try:
+            r = subprocess.run(_compile_cmd(board, "fabrication", rout), cwd=str(_REPO), env=env, capture_output=True,
+                               text=True, timeout=timeout)
+            rc, log = r.returncode, (r.stdout or "") + (r.stderr or "")
+        except subprocess.TimeoutExpired:
+            rc, log = 124, "timeout"
+        (rout / "compile.log").write_text(log)
+        refusal = _refusal(expected, rc, _envelope(rout, name))
     t0 = time.perf_counter()
     try:
         r = subprocess.run(cmd, cwd=str(_REPO), env=env, capture_output=True, text=True, timeout=timeout)
         rc, log = r.returncode, (r.stdout or "") + (r.stderr or "")
     except subprocess.TimeoutExpired:
         rc, log = 124, "timeout"
-    res: dict = {"name": name, "class": board.get("class", "?"), "goal": board.get("goal", "handoff"),
+    res: dict = {"name": name, "class": board.get("class", "?"), "goal": goal, **refusal,
                  "compile_ok": rc == 0, "exit_code": rc, "seconds": round(time.perf_counter() - t0, 1)}
     (out / "compile.log").write_text(log)
     if rc != 0:
         tail = [ln for ln in log.splitlines() if ln.strip() and "Debug: Adding" not in ln][-3:]
         res["error"] = " | ".join(tail)[:400]
 
+    res["envelope_state"] = _envelope(out, name).get("state", "not_run")
     manifest = out / f"{name}.openhac-manifest.json"
     if manifest.is_file():
         parity = (json.loads(manifest.read_text()).get("fab_audit") or {}).get("pcb_parity") or {}
@@ -298,6 +338,10 @@ def _regressions(cur: dict, base: dict) -> list[str]:
     out = []
     if base.get("compile_ok") and not cur.get("compile_ok"):
         out.append("compile no longer succeeds")
+    if base.get("refusal_ok") and not cur.get("refusal_ok"):
+        out.append(f"no longer refused correctly for fabrication: {cur.get('refusal_reason', 'not checked')}")
+    if base.get("goal") == "fabrication" and cur.get("goal") != "fabrication":
+        out.append("no longer compiled for fabrication")
     for key in _STATE_KEYS:
         if key in base and STATES.index(cur.get(key) or "not_run") < STATES.index(base[key]):
             out.append(f"{key} {cur.get(key) or 'not_run'} < {base[key]}")
@@ -316,7 +360,7 @@ def _regressions(cur: dict, base: dict) -> list[str]:
 
 
 def _markdown(results: list[dict]) -> str:
-    cols = ["name", "class", "compile_ok", "placed", "parts", "routing_state", "unconnected", "drc_errors", "vias",
+    cols = ["name", "class", "goal", "refusal_ok", "compile_ok", "placed", "parts", "routing_state", "unconnected", "drc_errors", "vias",
             "board_area_mm2", "erc_state", "sch_defects", "constraints_state", "spice_state", "pi_state", "si_state",
             "fab_summary", "asm_summary", "seconds"]
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
@@ -377,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
                 for msg in _regressions(r, base[r["name"]]):
                     failed.append(f"{r['name']}: {msg}")
     if args.update_baseline:
-        keep = ("name", "class", "compile_ok", "parts", "placed", "fab_files_ok", "fab_ok", "asm_ok",
+        keep = ("name", "class", "goal", "refusal_ok", "compile_ok", "parts", "placed", "fab_files_ok", "fab_ok", "asm_ok",
                 *_STATE_KEYS, *_LOWER_BETTER)
         merged = {}
         if Path(args.update_baseline).is_file():
